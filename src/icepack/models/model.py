@@ -1,3 +1,15 @@
+# Copyright (C) 2026 by Daniel Shapero <shapero@uw.edu>
+#
+# This file is part of icepack.
+#
+# icepack is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# The full text of the license can be found in the file LICENSE in the
+# icepack source directory or at <http://www.gnu.org/licenses/>.
+
 from collections.abc import Callable
 from dataclasses import dataclass
 import inspect
@@ -6,14 +18,14 @@ import firedrake
 
 @dataclass
 class Equation:
-    output: str
+    outputs: str
     inputs: list[str]
     function: Callable
 
 
 @dataclass
 class VariationalEquation:
-    output: str | list[str]
+    outputs: str | list[str]
     inputs: list[str]
     function: Callable
     description: str
@@ -21,42 +33,39 @@ class VariationalEquation:
 
 @dataclass
 class MinimizationEquation:
-    output: str | list[str]
+    outputs: str | list[str]
     inputs: list[str]
     function: Callable
     description: str
 
 
-def variational_equation(*, output, description):
+def _eqn(*, outputs, description, cls):
+    if isinstance(outputs, (str, bytes)):
+        outputs = [outputs]
+
+    def decorator(function):
+        parameters = inspect.signature(function).parameters
+        msg = "All parameters must be keyword-only!"
+        assert all([p.kind == p.KEYWORD_ONLY for p in parameters.values()]), msg
+        kwarg_names = [param.name for param in parameters.values()]
+        inputs = list(set(kwarg_names) - set(outputs))
+        return cls(
+            outputs=outputs, inputs=inputs, function=function, description=description
+        )
+
+    return decorator
+
+
+def variational_equation(*args, **kwargs):
     r"""A decorator for creating a VariationalEquation that wraps an ordinary
     Python function"""
-    def decorator(function):
-        parameters = inspect.signature(function).parameters
-        msg = "All parameters must be keyword-only!"
-        assert all([p.kind == p.KEYWORD_ONLY for p in parameters.values()]), msg
-        inputs = [param.name for param in parameters.values()]
-
-        return VariationalEquation(
-            output=output, inputs=inputs, function=function, description=description
-        )
-
-    return decorator
+    return _eqn(*args, **kwargs, cls=VariationalEquation)
 
 
-def minimization_equation(*, output, description):
+def minimization_equation(*args, **kwargs):
     r"""A decorator for creating a MinimizationEquation that wraps an ordinary
     Python function"""
-    def decorator(function):
-        parameters = inspect.signature(function).parameters
-        msg = "All parameters must be keyword-only!"
-        assert all([p.kind == p.KEYWORD_ONLY for p in parameters.values()]), msg
-        inputs = [param.name for param in parameters.values()]
-
-        return MinimizationEquation(
-            output=output, inputs=inputs, function=function, description=description
-        )
-
-    return decorator
+    return _eqn(*args, **kwargs, cls=MinimizationEquation)
 
 
 _mass_balance_text = r"""
@@ -72,7 +81,7 @@ is in a DG space, we use the upwind numerical flux.
 """
 
 
-@variational_equation(output="thickness", description=_mass_balance_text)
+@variational_equation(outputs="thickness", description=_mass_balance_text)
 def mass_balance(
     *, thickness, velocity, accumulation, thickness_inflow, inflow_ids
 ):
@@ -112,7 +121,7 @@ $$P(M, \dot\varepsilon) = \frac{2A}{n + 1}|M|_{\mathscr A}^{n + 1} - M : \dot\va
 # TODO: What are we going to do for composite flow laws? There has to be one
 # exponent for each term.
 @minimization_equation(
-    output="membrane_stress",
+    outputs="membrane_stress",
     description=constitutive_law_text,
 )
 def constitutive_law(

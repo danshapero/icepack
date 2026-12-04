@@ -1,4 +1,4 @@
-# Copyright (C) 2017-2019 by Daniel Shapero <shapero@uw.edu>
+# Copyright (C) 2017-2026 by Daniel Shapero <shapero@uw.edu>
 #
 # This file is part of icepack.
 #
@@ -10,12 +10,13 @@
 # The full text of the license can be found in the file LICENSE in the
 # icepack source directory or at <http://www.gnu.org/licenses/>.
 
-from icepack.models.ice_shelf import IceShelf
-from icepack.models.ice_stream import IceStream
-from icepack.models.hybrid import HybridModel
-from icepack.models.damage_transport import DamageTransport
-from icepack.models.heat_transport import HeatTransport3D
-from icepack.models.shallow_ice import ShallowIce
+from .ice_shelf import IceShelf
+from .ice_stream import IceStream
+from .hybrid import HybridModel
+from .damage_transport import DamageTransport
+from .heat_transport import HeatTransport3D
+from .shallow_ice import ShallowIce
+from .model import minimization_equation, variational_equation
 
 __all__ = [
     "IceShelf",
@@ -24,4 +25,6 @@ __all__ = [
     "DamageTransport",
     "HeatTransport3D",
     "ShallowIce",
+    "minimization_equation",
+    "variational_equation",
 ]
