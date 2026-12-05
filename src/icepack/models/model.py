@@ -63,7 +63,8 @@ class MinimizationEquation:
     def form(self, **kwargs):
         J = self.objective(**kwargs)
         kw = [(u := kwargs[key], get_test_function(u)) for key in self.outputs]
-        return sum(firedrake.derivative(J, u, v) for u, v in kw)
+        dJ = sum(firedrake.derivative(J, u, v) for u, v in kw)
+        return ufl.algorithms.expand_derivatives(dJ)
 
 
 def _eqn(*, outputs, name="", description="", cls=None):
