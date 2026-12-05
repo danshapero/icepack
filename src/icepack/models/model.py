@@ -97,7 +97,7 @@ def variational_form(*args, **kwargs):
 
 
 def minimization_form(*args, **kwargs):
-    r"""Product a `MinimizationForm` from an ordinary Python function by naming
+    r"""Produce a `MinimizationForm` from an ordinary Python function by naming
     the outputs"""
     return _form(*args, **kwargs, cls=MinimizationForm)
 
