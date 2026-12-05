@@ -23,6 +23,7 @@ dependencies = [
     "MeshPy",
     "graphviz",
     "tqdm",
+    "irksome",
     "pyroltrilinos",
 ]
 
