@@ -1,7 +1,7 @@
-import firedrake
-from firedrake import Constant, inner, div, dx
 import irksome
 from irksome import Dt
+import firedrake
+from firedrake import Constant, inner, div, dx
 from icepack.models import (
     Model, minimization_equation, variational_equation, get_test_function
 )
