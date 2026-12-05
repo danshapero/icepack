@@ -16,7 +16,7 @@ from .hybrid import HybridModel
 from .damage_transport import DamageTransport
 from .heat_transport import HeatTransport3D
 from .shallow_ice import ShallowIce
-from .model import minimization_equation, variational_equation
+from .model import minimization_equation, variational_equation, Model
 
 __all__ = [
     "IceShelf",
@@ -27,4 +27,5 @@ __all__ = [
     "ShallowIce",
     "minimization_equation",
     "variational_equation",
+    "Model",
 ]

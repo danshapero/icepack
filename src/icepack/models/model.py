@@ -13,14 +13,26 @@
 from collections.abc import Callable
 from dataclasses import dataclass
 import inspect
+import itertools
+import graphviz
 import firedrake
+import ufl
+
+
+def get_test_function(u):
+    z, = ufl.algorithms.extract_coefficients(u)
+    Z = z.function_space()
+    w = firedrake.TestFunction(Z)
+    return firedrake.replace(u, {z: w})
 
 
 @dataclass
 class Equation:
-    outputs: str
+    output: str
     inputs: list[str]
     function: Callable
+    name: str
+    description: str
 
 
 @dataclass
@@ -28,7 +40,12 @@ class VariationalEquation:
     outputs: str | list[str]
     inputs: list[str]
     function: Callable
+    name: str
     description: str
+
+    def form(self, **kwargs):
+        kw = {key: kwargs[key] for key in self.inputs + self.outputs}
+        return self.function(**kw)
 
 
 @dataclass
@@ -36,10 +53,20 @@ class MinimizationEquation:
     outputs: str | list[str]
     inputs: list[str]
     function: Callable
+    name: str
     description: str
 
+    def objective(self, **kwargs):
+        kw = {key: kwargs[key] for key in self.inputs + self.outputs}
+        return self.function(**kw)
 
-def _eqn(*, outputs, description, cls):
+    def form(self, **kwargs):
+        J = self.objective(**kwargs)
+        kw = [(u := kwargs[key], get_test_function(u)) for key in self.outputs]
+        return sum(firedrake.derivative(J, u, v) for u, v in kw)
+
+
+def _eqn(*, outputs, name="", description="", cls=None):
     if isinstance(outputs, (str, bytes)):
         outputs = [outputs]
 
@@ -50,7 +77,11 @@ def _eqn(*, outputs, description, cls):
         kwarg_names = [param.name for param in parameters.values()]
         inputs = list(set(kwarg_names) - set(outputs))
         return cls(
-            outputs=outputs, inputs=inputs, function=function, description=description
+            outputs=outputs,
+            inputs=inputs,
+            function=function,
+            name=name or function.__name__,
+            description=description,
         )
 
     return decorator
@@ -68,80 +99,37 @@ def minimization_equation(*args, **kwargs):
     return _eqn(*args, **kwargs, cls=MinimizationEquation)
 
 
-_mass_balance_text = r"""
-The evolution law for ice thickness $h$ as a function of ice velocity $u$ and
-mass balance rate $\dot a$. The strong form of the problem is
+@dataclass
+class Model:
+    r"""Generic class describing arbitrary physics models; consists of a
+    collection of equations"""
+    equations: list[MinimizationEquation | VariationalEquation]
 
-$$\frac{\partial h}{\partial t} + \nabla\cdot hu = \dot a$$
+    @property
+    def outputs(self):
+        all_outputs = [eqn.outputs for eqn in self.equations]
+        return list(set(itertools.chain(*all_outputs)))
 
-On the inflow boundary, we have to provide an inflow thickness.
+    @property
+    def inputs(self):
+        all_inputs = [eqn.inputs for eqn in self.equations]
+        unique_inputs = set(itertools.chain(*all_inputs))
+        return list(unique_inputs - set(self.outputs))
 
-This conservation law is defined for $h$ in CG or DG spaces. If the thickness
-is in a DG space, we use the upwind numerical flux.
-"""
+    def show_graph(self):
+        graph = graphviz.Digraph()
+        for name in self.inputs:
+            graph.node(name, shape="none")
+        for name in self.outputs:
+            graph.node(name, shape="ellipse")
+        for eqn in self.equations:
+            graph.node(eqn.name, shape="box")
+            for name in eqn.inputs:
+                graph.edge(name, eqn.name)
+            for name in eqn.outputs:
+                graph.edge(eqn.name, name)
 
+        return graph
 
-@variational_equation(outputs="thickness", description=_mass_balance_text)
-def mass_balance(
-    *, thickness, velocity, accumulation, thickness_inflow, inflow_ids
-):
-    h, u, a, h_in = thickness, velocity, accumulation, thickness_inflow
-    φ = get_test_function(h)
-    mesh = ufl.domain.extract_unique_domain(h)
-    n = firedrake.FacetNormal(mesh)
-
-    F_cells = (Dt(h) * φ - h * inner(grad(u), grad(φ)) - a * φ) * dx
-
-    q = h * max_value(0, inner(u, n))
-    F_facets = jump(q) * jump(φ) * dS
-
-    F_outflow = q * φ * ds
-    F_inflow = h_in * min_value(0, inner(u, n)) * φ * ds(inflow_ids)
-
-    return F_cells + F_facets + F_outflow + F_inflow
-
-
-constitutive_law_text = r"""
-The power-law relation between the membrane stress tensor $M$ and the strain
-rate tensor $\dot\varepsilon$. Here we need a bit of notation. We first define
-a dimensionless rank-4 tensor $\mathscr A$ which acts on rank-2 tensors like so:
-
-$$\mathscr{A}M = \frac{M - \frac{1}{d + 1}\text{tr}(M)I}{2}$$
-
-We then define the $\mathscr{A}$-norm of a tensor $M$:
-
-$$|M|_{\mathscr A}^2 = \mathscr AM : M.$$
-
-Then the membrane stress is the minimizer of
-
-$$P(M, \dot\varepsilon) = \frac{2A}{n + 1}|M|_{\mathscr A}^{n + 1} - M : \dot\varepsilon(u).$$
-"""
-
-
-# TODO: What are we going to do for composite flow laws? There has to be one
-# exponent for each term.
-@minimization_equation(
-    outputs="membrane_stress",
-    description=constitutive_law_text,
-)
-def constitutive_law(
-    *, membrane_stress, velocity, fluidity, thickness, flow_law_exponent
-):
-    M, u, A, h, n = (
-        membrane_stress, velocity, fluidity, thickness, flow_law_exponent
-    )
-
-    mesh = ufl.domian.extract_unique_domain(M)
-    d = mesh.geometric_dimension
-
-    # Here we have to do some ugly special-case handling so that we get the
-    # correct expression for `|M|^{n + 1}` when `n` is an odd integer
-    M_2 = (inner(M, M) - tr(M)**2 / (d + 1)) / 2
-    M_n = M_2 ** ((n + 1) / 2)
-    if n == 1:
-        M_n = M_2
-    elif isinstance(n, int) and n % 2 == 1:
-        M_n = M_2 ** ((n + 1) // 2)
-
-    ε = sym(grad(u))
-    return h * (2 * A * M_n / (n + 1) - inner(M, ε)) * dx
+    def form(self, **kwargs) -> firedrake.Form:
+        return sum(eqn.form(**kwargs) for eqn in self.equations)

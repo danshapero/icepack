@@ -21,6 +21,7 @@ dependencies = [
     "earthaccess>=0.19",
     "gmsh",
     "MeshPy",
+    "graphviz",
     "tqdm",
     "pyroltrilinos",
 ]
