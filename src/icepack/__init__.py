@@ -10,6 +10,7 @@
 # The full text of the license can be found in the file LICENSE in the
 # icepack source directory or at <http://www.gnu.org/licenses/>.
 
+import irksome
 from icepack.norms import norm
 from icepack.interpolate import interpolate, fit
 from icepack.utilities import compute_surface
