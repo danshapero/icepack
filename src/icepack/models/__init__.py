@@ -16,7 +16,9 @@ from .hybrid import HybridModel
 from .damage_transport import DamageTransport
 from .heat_transport import HeatTransport3D
 from .shallow_ice import ShallowIce
-from .model import get_test_function, minimization_form, variational_form, Model
+from .model import (
+    get_test_function, equation, minimization_form, variational_form, Model
+)
 
 __all__ = [
     "IceShelf",
@@ -27,5 +29,6 @@ __all__ = [
     "ShallowIce",
     "minimization_form",
     "variational_form",
+    "equation",
     "Model",
 ]
