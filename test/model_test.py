@@ -7,7 +7,7 @@ from firedrake import (
 import ufl
 import numpy as np
 from icepack.models import (
-    Model, minimization_form, variational_form, get_test_function
+    Model, equation, minimization_form, variational_form, get_test_function
 )
 
 
@@ -81,7 +81,7 @@ def test_time_dependent_mixed_diffusion():
         stepper.advance()
 
 
-def test_solid_body_rotation_stokes():
+def test_solid_body_rotation():
     @variational_form(outputs=["concentration"])
     def transport(*, concentration, velocity, concentration_inflow, inflow_ids):
         ρ, u = concentration, velocity
@@ -100,58 +100,40 @@ def test_solid_body_rotation_stokes():
 
         return F_cells + F_facets + F_outflow + F_inflow
 
-    @minimization_form(outputs=["velocity", "pressure"])
-    def stokes(*, velocity, pressure, viscosity):
-        u, p = velocity, pressure
-        μ = viscosity
-        ε = sym(grad(u))
-        return (μ * inner(ε, ε) - p * div(u)) * dx
-
-    model = Model(forms=[transport, stokes])
+    @equation(output="velocity")
+    def solid_body_rotation(*, position):
+        x, y = position
+        return firedrake.as_vector([-y, +x])
 
     mesh = firedrake.UnitDiskMesh(5)
-    cg1 = firedrake.FiniteElement("CG", "triangle", 1)
-    cg2 = firedrake.FiniteElement("CG", "triangle", 2)
     dg1 = firedrake.FiniteElement("DG", "triangle", 1)
-    V = firedrake.VectorFunctionSpace(mesh, cg2, name="velocity")
-    Q = firedrake.FunctionSpace(mesh, cg1, name="pressure")
-    R = firedrake.FunctionSpace(mesh, dg1, name="concentration")
-    Z = V * Q * R
+    Q = firedrake.FunctionSpace(mesh, dg1, name="concentration")
 
-    z = firedrake.Function(Z)
-    u, p, ρ = firedrake.split(z)
-    fields = {"velocity": u, "pressure": p, "concentration": ρ}
+    x = firedrake.SpatialCoordinate(mesh)
+    ρ = firedrake.Function(Q)
     inputs = {
-        "viscosity": Constant(1.0),
+        "position": x,
         "inflow_ids": tuple(),
         "concentration_inflow": Constant(0.0),
     }
 
-    x = firedrake.SpatialCoordinate(mesh)
-    u_boundary = firedrake.as_vector((-x[1], x[0]))
-    bc = firedrake.DirichletBC(Z.sub(0), u_boundary, "on_boundary")
-
-    basis = firedrake.VectorSpaceBasis(constant=True, comm=firedrake.COMM_WORLD)
-    nullspace = firedrake.MixedVectorSpaceBasis(Z, [Z.sub(0), basis, Z.sub(2)])
-
     ξ = Constant((0.25, 0.25))
     r = Constant(0.25)
     ρ_initial = firedrake.max_value(0, 1 - inner(x - ξ, x - ξ) / r**2)
-    z.sub(2).project(ρ_initial)
+    ρ.project(ρ_initial)
 
-    F = model.form(**fields, **inputs)
+    model = Model(forms=[transport], equations=[solid_body_rotation])
+    F = model.form(concentration=ρ, **inputs)
 
-    params = {"bcs": [bc], "nullspace": nullspace}
     method = irksome.BackwardEuler()
     t = Constant(0.0)
     final_time = 2 * np.pi
     num_steps = 64
     timestep = final_time / num_steps
     dt = Constant(timestep)
-    solver = irksome.TimeStepper(F, method, t, dt, z, **params)
+    solver = irksome.TimeStepper(F, method, t, dt, ρ)
     for step in range(num_steps):
         solver.advance()
 
-    u, p, ρ = z.subfunctions
     relative_error = firedrake.norm(ρ - ρ_initial) / firedrake.norm(ρ_initial)
     print(f"|ρ - initial| / |initial|: {relative_error:.2f}")

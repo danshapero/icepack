@@ -10,11 +10,12 @@
 # The full text of the license can be found in the file LICENSE in the
 # icepack source directory or at <http://www.gnu.org/licenses/>.
 
+import collections
 from collections.abc import Callable
 from dataclasses import dataclass
 import inspect
-import itertools
-import graphviz
+from itertools import chain
+import networkx
 import firedrake
 import ufl
 
@@ -28,6 +29,10 @@ def get_test_function(u):
     return firedrake.replace(u, {z: w})
 
 
+class ModelError(Exception):
+    pass
+
+
 @dataclass
 class Equation:
     output: str
@@ -39,7 +44,7 @@ class Equation:
 
 @dataclass
 class VariationalForm:
-    outputs: str | list[str]
+    outputs: list[str]
     inputs: list[str]
     function: Callable
     name: str
@@ -52,7 +57,7 @@ class VariationalForm:
 
 @dataclass
 class MinimizationForm:
-    outputs: str | list[str]
+    outputs: list[str]
     inputs: list[str]
     function: Callable
     name: str
@@ -75,8 +80,8 @@ def _form(*, outputs, name="", description="", cls=None):
 
     def decorator(function):
         parameters = inspect.signature(function).parameters
-        msg = "All parameters must be keyword-only!"
-        assert all([p.kind == p.KEYWORD_ONLY for p in parameters.values()]), msg
+        if not all([p.kind == p.KEYWORD_ONLY for p in parameters.values()]):
+            raise ModelError("All parameters must be keyword-only!")
         kwarg_names = [param.name for param in parameters.values()]
         inputs = list(set(kwarg_names) - set(outputs))
         return cls(
@@ -102,40 +107,124 @@ def minimization_form(*args, **kwargs):
     return _form(*args, **kwargs, cls=MinimizationForm)
 
 
-@dataclass
+def equation(output, name="", description=""):
+    def decorator(function):
+        parameters = inspect.signature(function).parameters
+        if not all([p.kind == p.KEYWORD_ONLY for p in parameters.values()]):
+            raise ModelError("All parameters must be keyword-only!")
+        inputs = [param.name for param in parameters.values()]
+        return Equation(
+            output=output,
+            inputs=inputs,
+            function=function,
+            name=name or function.__name__,
+            description=description,
+        )
+
+    return decorator
+
+
+def build_model_graph(forms, equations) -> networkx.DiGraph:
+    r"""Return a networkx directed graph describing the relationships between
+    variables, output variables, variational forms, and equations"""
+    form_names = [form.name for form in forms]
+    eqn_names = [eqn.name for eqn in equations]
+
+    counts = collections.Counter(chain(form_names, eqn_names))
+    name, count = counts.most_common()[0]
+    if count > 1:
+        msg = f"form / eqn names must be unique, {name} appears {count} times!"
+        raise ModelError(msg)
+
+    # TODO: Check that no form or equation input/output names overlap with
+    # form/equation names
+
+    graph = networkx.DiGraph()
+
+    eqn_inputs = [eqn.inputs for eqn in equations]
+    graph.add_nodes_from(chain(*eqn_inputs), kind="variable")
+    eqn_outputs = [eqn.output for eqn in equations]
+    graph.add_nodes_from(eqn_outputs, kind="variable")
+    form_inputs = [form.inputs for form in forms]
+    graph.add_nodes_from(chain(*form_inputs), kind="variable")
+    form_outputs = [form.outputs for form in forms]
+    graph.add_nodes_from(chain(*form_outputs), kind="state variable")
+
+    graph.add_nodes_from(form_names, kind="forms")
+    graph.add_nodes_from(eqn_names, kind="equations")
+
+    for form in forms:
+        name = form.name
+        graph.add_edges_from([(name, variable) for variable in form.outputs])
+        graph.add_edges_from([(variable, name) for variable in form.inputs])
+
+    for eqn in equations:
+        name = eqn.name
+        graph.add_edge(name, eqn.output)
+        graph.add_edges_from([(variable, name) for variable in eqn.inputs])
+
+    return graph
+
+
 class Model:
     r"""Generic class describing arbitrary physics models; consists of a
     collection of forms"""
-    forms: list[MinimizationForm | VariationalForm]
-    # TODO: equations
+    def __init__(self, forms: list[VariationalForm], equations: list[Equation] = []):
+        graph = build_model_graph(forms=forms, equations=equations)
+
+        # Check that no equation eliminates a state variable
+        outputs = list(set(chain(*[form.outputs for form in forms])))
+        eqn_output_pairs = [
+            (eqn, var) for var in outputs
+            for eqn in graph.predecessors(var)
+            if graph.nodes[eqn]["kind"] == "equations"
+        ]
+        if eqn_output_pairs:
+            eqn, var = eqn_output_pairs[0]
+            raise ModelError(f"Equation {eqn} eliminates state variable {var}!")
+
+        # Extract the subgraph of just variables and equations and validate it
+        nodes = [node for node, kind in graph.nodes(data="kind") if kind != "forms"]
+        eqn_subgraph = graph.subgraph(nodes)
+        if not networkx.is_directed_acyclic_graph(eqn_subgraph):
+            # TODO: a more detailed error message that finds the cycle
+            raise ModelError("Equations need to be acyclic!")
+
+        in_degrees = [eqn_subgraph.in_degree(eqn.output) for eqn in equations]
+        if (max_degree := max(in_degrees, default=0)) > 1:
+            index = in_degrees.index(max_degree)
+            # TODO: say which equations
+            name = equations[index].output
+            raise ModelError(f"More than one equation eliminates {name}!")
+
+        # Topologically sort the equation subgraph, then take only nodes of
+        # kind "equation". This is the evaluation schedule.
+        sorted_nodes = networkx.topological_sort(eqn_subgraph)
+        schedule = [
+            eqn for eqn in sorted_nodes
+            if eqn_subgraph.nodes[eqn]["kind"] == "equations"
+        ]
+
+        self.forms = forms
+        self.equations = [
+            [eqn for eqn in equations if eqn.name == name][0]
+            for name in schedule
+        ]
+        self.graph = graph
 
     @property
     def outputs(self):
-        all_outputs = [form.outputs for form in self.forms]
-        # TODO: every equation eliminates an output
-        return list(set(itertools.chain(*all_outputs)))
+        return list(set(chain(*[form.outputs for form in self.forms])))
 
     @property
     def inputs(self):
-        # TODO: equations create inputs
-        all_inputs = [form.inputs for form in self.forms]
-        unique_inputs = set(itertools.chain(*all_inputs))
-        return list(unique_inputs - set(self.outputs))
-
-    def show_graph(self):
-        graph = graphviz.Digraph()
-        for name in self.inputs:
-            graph.node(name, shape="none")
-        for name in self.outputs:
-            graph.node(name, shape="ellipse")
-        for form in self.forms:
-            graph.node(form.name, shape="box")
-            for name in form.inputs:
-                graph.edge(name, form.name)
-            for name in form.outputs:
-                graph.edge(form.name, name)
-
-        return graph
+        return [
+            var for var, kind in self.graph.nodes(data="kind")
+            if kind == "variable" and self.graph.in_degree(var) == 0
+        ]
 
     def form(self, **kwargs) -> firedrake.Form:
+        for eqn in self.equations:
+            kw = {key: kwargs[key] for key in eqn.inputs}
+            kwargs[eqn.output] = eqn.function(**kw)
         return sum(form.form(**kwargs) for form in self.forms)
