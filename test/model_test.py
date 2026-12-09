@@ -6,9 +6,11 @@ from firedrake import (
 )
 import ufl
 import numpy as np
+import pytest
 from icepack.models import (
-    Model, equation, minimization_form, variational_form, get_test_function
+    Model, equation, minimization_form, variational_form, rename, get_test_function
 )
+from icepack.models.model import MinimizationForm, ModelError
 
 
 description = r"""
@@ -137,3 +139,102 @@ def test_solid_body_rotation():
 
     relative_error = firedrake.norm(ρ - ρ_initial) / firedrake.norm(ρ_initial)
     print(f"|ρ - initial| / |initial|: {relative_error:.2f}")
+
+
+@minimization_form(outputs="flux", description="Dissipation")
+def power(*, flux, fluidity, exponent):
+    u, A, n = flux, fluidity, exponent
+    return A / (n + 1) * inner(u, u) ** ((n + 1) / 2) * dx
+
+
+@minimization_form(outputs=["potential", "flux"])
+def balance(*, potential, flux, sources):
+    φ, u, f = potential, flux, sources
+    return (-φ * div(u) + f * φ) * dx
+
+
+@equation(output="fluidity")
+def rate_factor(*, temperature):
+    return 2 * temperature
+
+
+def test_rename_form():
+    glen = rename(power, "glen", fluidity="glen_fluidity")
+    assert isinstance(glen, MinimizationForm)
+    assert glen.name == "glen"
+    assert glen.inputs == ("glen_fluidity", "exponent")
+    assert glen.outputs == ("flux",)
+    assert glen.description == power.description
+
+    # The original form is unchanged
+    assert power.name == "power"
+    assert power.inputs == ("fluidity", "exponent")
+
+
+def test_rename_output():
+    assert rename(balance, "balance_2", flux="q").outputs == ("potential", "q")
+
+
+def test_rename_equation():
+    rate = rename(rate_factor, "rate", fluidity="A", temperature="T")
+    assert rate.output == "A"
+    assert rate.inputs == ("T",)
+    assert rate.evaluate(T=3) == 6
+
+
+def test_swap_and_rename_twice():
+    form = rename(power, "swapped", fluidity="exponent", exponent="fluidity")
+    assert form.inputs == ("exponent", "fluidity")
+    form = rename(form, "again", exponent="A", fluidity="n")
+    assert form.inputs == ("A", "n")
+
+
+def test_rename_errors():
+    with pytest.raises(ModelError, match="no variables"):
+        rename(power, "glen", fluidty="A")
+    with pytest.raises(ModelError, match="merges"):
+        rename(power, "glen", fluidity="exponent")
+    with pytest.raises(ModelError, match="merges"):
+        rename(power, "glen", fluidity="flux")
+
+
+def test_composite_rheology():
+    glen = rename(power, "glen", fluidity="A3", exponent="n3")
+    newton = rename(power, "newton", fluidity="A1", exponent="n1")
+    rate = rename(rate_factor, "glen_rate", fluidity="A3")
+    model = Model([balance, glen, newton], [rate])
+    assert set(model.inputs) == {"sources", "temperature", "A1", "n1", "n3"}
+    assert model.derived == ["A3"]
+
+    mesh = firedrake.UnitDiskMesh(5)
+    rt1 = firedrake.FiniteElement("RT", "triangle", 1)
+    dg0 = firedrake.FiniteElement("DG", "triangle", 0)
+    V = firedrake.FunctionSpace(mesh, rt1)
+    Q = firedrake.FunctionSpace(mesh, dg0)
+    z = firedrake.Function(V * Q)
+    x = firedrake.SpatialCoordinate(mesh)
+    z.subfunctions[0].project(x / 2)
+    u, φ = firedrake.split(z)
+
+    F = model.form(
+        flux=u,
+        potential=φ,
+        sources=Constant(1.0),
+        temperature=Constant(4.0),
+        A1=Constant(1.0),
+        n1=1,
+        n3=3,
+    )
+    parameters = {
+        "ksp_type": "preonly",
+        "pc_type": "lu",
+        "pc_factor_mat_solver_type": "mumps",
+    }
+    firedrake.solve(F == 0, z, solver_parameters=parameters)
+
+    # The flux is x / 2, so we can integrate the constitutive relation exactly
+    r_2 = inner(x, x)
+    exact = (1 - r_2) / 4 + 8 * (1 - r_2**2) / 32
+    error = firedrake.norm(z.subfunctions[1] - exact) / firedrake.norm(exact)
+    print(f"|φ - exact| / |exact|: {error:.3f}")
+    assert error < 5e-2

@@ -12,7 +12,7 @@
 
 import collections
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import difflib
 import inspect
 import networkx
@@ -152,6 +152,37 @@ def _outputs(component: VariationalForm | Equation) -> tuple[str, ...]:
     if isinstance(component, Equation):
         return (component.output,)
     return component.outputs
+
+
+def rename(component: VariationalForm | Equation, name: str, /, **variables: str):
+    r"""Return a copy of a form or equation with a new name and with some of
+    its variables renamed."""
+    names = {key: key for key in component.inputs + _outputs(component)}
+    if unknown := [key for key in variables if key not in names]:
+        raise ModelError(f"`{component.name}` has no variables {unknown}!")
+
+    names.update(variables)
+    old_names = {new: old for old, new in names.items()}
+    if len(old_names) < len(names):
+        raise ModelError(f"Renaming merges two variables of `{component.name}`!")
+
+    def function(**kwargs):
+        return component.function(
+            **{old_names[key]: value for key, value in kwargs.items()}
+        )
+
+    if isinstance(component, Equation):
+        outputs = {"output": names[component.output]}
+    else:
+        outputs = {"outputs": tuple(names[key] for key in component.outputs)}
+
+    return replace(
+        component,
+        name=name,
+        inputs=tuple(names[key] for key in component.inputs),
+        function=function,
+        **outputs,
+    )
 
 
 def build_model_graph(
