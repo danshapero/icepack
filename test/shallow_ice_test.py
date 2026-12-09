@@ -8,7 +8,9 @@ from firedrake import (
 )
 import ufl
 import icepack
-from icepack.models import Model, equation, variational_form, get_test_function
+from icepack.models import (
+    Model, equation, variational_form, get_test_function, shallow_ice
+)
 
 
 mass_balance_description = r"""
@@ -24,30 +26,15 @@ def mass_balance_form(*, thickness, velocity, accumulation):
     return (Dt(h) * φ - h * inner(u, grad(φ)) - a * φ) * dx
 
 
-shallow_ice_description = r"""
-The shallow ice approximation is the exact solution for the depth-averaged
-velocity of a power-law fluid assuming that the density and temperature are
-constant and that the xz and yz components of the strain rate tensor are
-dominant over the xx, xy, and yy components.
-"""
-@equation(output="velocity", description=shallow_ice_description)
-def shallow_ice_velocity(
-    *, thickness, surface, fluidity, density, gravity, flow_law_exponent,
-):
-    h, s, A, ρ, g, n = (
-        thickness, surface, fluidity, density, gravity, flow_law_exponent
-    )
-    τ = -ρ * g * h * grad(s)
-    return 2 * h * A / (n + 2) * τ**(n - 1) * τ
-
-
 @equation(output="surface")
 def surface_equation(*, thickness, bed):
     b, h = bed, thickness
     return b + h
 
 
-model = Model([mass_balance_form], [shallow_ice_velocity, surface_equation])
+model = Model(
+    [mass_balance_form], [shallow_ice.shallow_ice_velocity, surface_equation]
+)
 
 
 def test_dome_problem():
