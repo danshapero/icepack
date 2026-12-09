@@ -41,6 +41,15 @@ def _keyword_parameters(function: Callable) -> tuple[str, ...]:
     return tuple(p.name for p in parameters)
 
 
+def _repr_markdown(component) -> str:
+    r"""Display the name, inputs, outputs, and description in Jupyter"""
+    inputs = ", ".join(f"`{name}`" for name in component.inputs)
+    outputs = ", ".join(f"`{name}`" for name in _outputs(component))
+    cls = type(component).__name__
+    header = f"**{cls}** `{component.name}`: {inputs} → {outputs}"
+    return f"{header}\n\n{inspect.cleandoc(component.description)}"
+
+
 @dataclass(frozen=True)
 class Equation:
     r"""An explicit formula for a single derived variable in terms of others"""
@@ -49,6 +58,8 @@ class Equation:
     function: Callable
     name: str
     description: str = ""
+
+    _repr_markdown_ = _repr_markdown
 
     def evaluate(self, **kwargs):
         return self.function(**{key: kwargs[key] for key in self.inputs})
@@ -62,31 +73,23 @@ class VariationalForm:
     name: str
     description: str = ""
 
-    def form(self, **kwargs) -> ufl.Form:
+    _repr_markdown_ = _repr_markdown
+
+    def form(self, **kwargs) -> firedrake.Form:
         kw = {key: kwargs[key] for key in self.inputs + self.outputs}
         return self.function(**kw)
 
 
-@dataclass(frozen=True)
-class MinimizationForm:
-    outputs: tuple[str, ...]
-    inputs: tuple[str, ...]
-    function: Callable
-    name: str
-    description: str = ""
-
-    def objective(self, **kwargs) -> ufl.Form:
+class MinimizationForm(VariationalForm):
+    def objective(self, **kwargs) -> firedrake.Form:
         kw = {key: kwargs[key] for key in self.inputs + self.outputs}
         return self.function(**kw)
 
-    def form(self, **kwargs) -> ufl.Form:
+    def form(self, **kwargs) -> firedrake.Form:
         J = self.objective(**kwargs)
         us = [kwargs[key] for key in self.outputs]
         dJ = sum(firedrake.derivative(J, u, get_test_function(u)) for u in us)
         return ufl.algorithms.expand_derivatives(dJ)
-
-
-Form = VariationalForm | MinimizationForm
 
 
 def _form(*, outputs, name, description, cls):
@@ -145,14 +148,14 @@ def equation(output, name="", description=""):
     return decorator
 
 
-def _outputs(component: Form | Equation) -> tuple[str, ...]:
+def _outputs(component: VariationalForm | Equation) -> tuple[str, ...]:
     if isinstance(component, Equation):
         return (component.output,)
     return component.outputs
 
 
 def build_model_graph(
-    forms: Iterable[Form], equations: Iterable[Equation]
+    forms: Iterable[VariationalForm], equations: Iterable[Equation]
 ) -> networkx.DiGraph:
     r"""Return a directed graph describing the relationships between variables,
     forms, and equations
@@ -255,7 +258,7 @@ def _evaluation_schedule(graph: networkx.DiGraph) -> list[Equation]:
 class Model:
     r"""Generic class describing arbitrary physics models; consists of a
     collection of forms and of equations for derived variables"""
-    def __init__(self, forms: list[Form], equations: list[Equation] = ()):
+    def __init__(self, forms: list[VariationalForm], equations: list[Equation] = ()):
         self.graph = build_model_graph(forms, equations)
         _validate(self.graph)
         self.forms = list(forms)
@@ -296,7 +299,7 @@ class Model:
             msg += f" Possible misspellings: {', '.join(hints)}"
         raise ModelError(msg)
 
-    def form(self, **kwargs) -> ufl.Form:
+    def form(self, **kwargs) -> firedrake.Form:
         self._check_arguments(kwargs)
 
         values = dict(kwargs)
