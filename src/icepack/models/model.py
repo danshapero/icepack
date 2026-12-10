@@ -59,11 +59,14 @@ def _keyword_parameters(
 
 def _repr_markdown(component) -> str:
     r"""Display the name, inputs, outputs, and description in Jupyter"""
-    inputs = ", ".join(
-        f"`{name}={component.defaults[name]!r}`"
-        if name in component.defaults else f"`{name}`"
-        for name in component.inputs
-    )
+    def show(name):
+        if name not in component.defaults:
+            return f"`{name}`"
+        value = component.defaults[name]
+        text = f"{value:.3g}" if isinstance(value, float) else repr(value)
+        return f"`{name}={text}`"
+
+    inputs = ", ".join(show(name) for name in component.inputs)
     outputs = ", ".join(f"`{name}`" for name in _outputs(component))
     cls = type(component).__name__
     header = f"**{cls}** `{component.name}`: {inputs} → {outputs}"
