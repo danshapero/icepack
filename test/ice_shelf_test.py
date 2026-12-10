@@ -3,7 +3,7 @@ import numpy as np
 import firedrake
 from firedrake import Constant, as_vector
 import icepack
-from icepack.models import Model, ice_shelf
+from icepack.models.ice_shelf import IceShelf
 from icepack.constants import (
     ice_density as ρ_I,
     water_density as ρ_W,
@@ -76,7 +76,7 @@ def linear_ice_shelf_test_case(degree, nx, lx):
     h = firedrake.Function(Q).interpolate(h_expr)
     fields = {"velocity": u, "thickness": h}
 
-    model = Model([ice_shelf.shallow_shelf_power])
+    model = IceShelf(variant="primal")
     F = model.form(**fields, **constants)
     bc = firedrake.DirichletBC(V, Constant((u_in,)), [1])
     params = {"solver_parameters": {"snes_monitor": ":shallow-shelf-test.log"}}
