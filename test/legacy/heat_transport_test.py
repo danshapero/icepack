@@ -16,7 +16,7 @@ import firedrake
 from firedrake import assemble, inner, as_vector, Constant, dx, ds_t, ds_b
 import icepack
 from icepack.constants import year, thermal_diffusivity as α, melting_temperature as Tm
-from icepack.models.hybrid import horizontal_strain_rate, vertical_strain_rate, stresses
+from icepack.models.legacy.hybrid import horizontal_strain_rate, vertical_strain_rate, stresses
 
 
 # Using the same mesh and data for every test case.
@@ -53,7 +53,7 @@ def test_diffusion(params):
 
     # Subclass the heat transport model and turn off advection so that we can
     # test diffusion by itself
-    class DiffusionTransportModel(icepack.models.HeatTransport3D):
+    class DiffusionTransportModel(icepack.models.legacy.heat_transport.HeatTransport3D):
         def __init__(self):
             super(DiffusionTransportModel, self).__init__()
 
@@ -90,7 +90,7 @@ def test_advection():
 
     # Subclass the heat transport model and turn off diffusion so that we can
     # test advection by itself
-    class AdvectionTransportModel(icepack.models.HeatTransport3D):
+    class AdvectionTransportModel(icepack.models.legacy.heat_transport.HeatTransport3D):
         def __init__(self):
             super(AdvectionTransportModel, self).__init__()
 
