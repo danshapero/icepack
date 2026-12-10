@@ -15,7 +15,7 @@ from operator import itemgetter
 import firedrake
 from firedrake import inner
 from icepack.constants import ice_density as ρ_I, gravity as g, glen_flow_law
-from icepack.models.transport import Continuity
+from icepack.models.legacy.transport import Continuity
 from icepack.utilities import add_kwarg_wrapper
 from icepack.calculus import grad
 
