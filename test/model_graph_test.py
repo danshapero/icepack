@@ -139,3 +139,75 @@ def test_missing_arguments_without_close_match():
     with pytest.raises(ModelError) as excinfo:
         model.form(h=None, a=None, unrelated=None)
     assert "misspellings" not in str(excinfo.value)
+
+
+@variational_form(outputs="velocity")
+def momentum(*, velocity, thickness, gravity=9.81):
+    return gravity
+
+
+def test_equation_defaults():
+    @equation(output="velocity")
+    def sliding(*, thickness, exponent=3):
+        return thickness**exponent
+
+    @variational_form(outputs="thickness")
+    def mass(*, thickness, velocity):
+        return velocity
+
+    model = Model([mass], [sliding])
+    assert model.inputs == ["exponent"]
+    assert model.defaults == {"exponent": 3}
+    assert model.form(thickness=2.0) == 8.0
+    assert model.form(thickness=2.0, exponent=1) == 2.0
+
+
+def test_shared_defaults():
+    @variational_form(outputs="temperature")
+    def heat(*, temperature, velocity, gravity=9.81):
+        return 0.0
+
+    assert Model([momentum, heat]).defaults == {"gravity": 9.81}
+
+
+def test_required_overrides_default():
+    @variational_form(outputs="temperature")
+    def heat(*, temperature, velocity, gravity):
+        return 0.0
+
+    model = Model([momentum, heat])
+    assert model.defaults == {}
+    with pytest.raises(ModelError, match=r"No values supplied for \['gravity'\]"):
+        model.form(velocity=1.0, thickness=1.0, temperature=1.0)
+
+
+def test_inconsistent_defaults():
+    @variational_form(outputs="temperature")
+    def heat(*, temperature, velocity, gravity=9.8):
+        return 0.0
+
+    with pytest.raises(ModelError, match="Inconsistent default values for `gravity`"):
+        Model([momentum, heat])
+
+
+def test_bad_defaults():
+    with pytest.raises(ModelError, match="default values for outputs"):
+        @variational_form(outputs="x")
+        def f(*, x=0.0, y):
+            return None
+
+    for value in [[], "1", None, (1, 2)]:
+        with pytest.raises(ModelError, match="aren't numbers"):
+            @equation(output="x")
+            def g(*, y=value):
+                return None
+
+
+def test_misspelled_optional_argument():
+    model = Model([momentum])
+    with pytest.raises(ModelError) as excinfo:
+        model.form(velocity=1.0, thickness=1.0, gravty=9.8)
+    assert "`gravty` -> `gravity`" in str(excinfo.value)
+
+    # Unrelated extra arguments are still fine
+    assert model.form(velocity=1.0, thickness=1.0, accumulation=1.0) == 9.81

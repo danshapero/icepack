@@ -12,9 +12,11 @@
 
 import collections
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 import difflib
 import inspect
+import numbers
+from typing import Any
 import networkx
 import firedrake
 import ufl
@@ -33,17 +35,35 @@ class ModelError(Exception):
     pass
 
 
-def _keyword_parameters(function: Callable) -> tuple[str, ...]:
+def _keyword_parameters(
+    function: Callable,
+) -> tuple[tuple[str, ...], dict[str, Any]]:
+    r"""Return the names of the parameters of `function` and the default values
+    of those that have them"""
     parameters = inspect.signature(function).parameters.values()
+    name = function.__name__
     if not all(p.kind == p.KEYWORD_ONLY for p in parameters):
-        name = function.__name__
         raise ModelError(f"All parameters of `{name}` must be keyword-only!")
-    return tuple(p.name for p in parameters)
+
+    defaults = {p.name: p.default for p in parameters if p.default is not p.empty}
+    # Defaults can only be numbers (physical constants) or () (no boundary IDs)
+    if bad_defaults := [
+        key for key, val in defaults.items()
+        if not (isinstance(val, numbers.Real) or val == ())
+    ]:
+        msg = f"Defaults {bad_defaults} of `{name}` aren't numbers!"
+        raise ModelError(msg)
+
+    return tuple(p.name for p in parameters), defaults
 
 
 def _repr_markdown(component) -> str:
     r"""Display the name, inputs, outputs, and description in Jupyter"""
-    inputs = ", ".join(f"`{name}`" for name in component.inputs)
+    inputs = ", ".join(
+        f"`{name}={component.defaults[name]!r}`"
+        if name in component.defaults else f"`{name}`"
+        for name in component.inputs
+    )
     outputs = ", ".join(f"`{name}`" for name in _outputs(component))
     cls = type(component).__name__
     header = f"**{cls}** `{component.name}`: {inputs} → {outputs}"
@@ -58,6 +78,7 @@ class Equation:
     function: Callable
     name: str
     description: str = ""
+    defaults: dict[str, Any] = field(default_factory=dict, hash=False)
 
     _repr_markdown_ = _repr_markdown
 
@@ -72,6 +93,7 @@ class VariationalForm:
     function: Callable
     name: str
     description: str = ""
+    defaults: dict[str, Any] = field(default_factory=dict, hash=False)
 
     _repr_markdown_ = _repr_markdown
 
@@ -98,16 +120,21 @@ def _form(*, outputs, name, description, cls):
     outputs = tuple(outputs)
 
     def decorator(function):
-        parameters = _keyword_parameters(function)
+        parameters, defaults = _keyword_parameters(function)
+        fn_name = function.__name__
         if missing := [key for key in outputs if key not in parameters]:
-            msg = f"Form `{function.__name__}` doesn't take outputs {missing}!"
+            msg = f"Form `{fn_name}` doesn't take outputs {missing}!"
+            raise ModelError(msg)
+        if defaulted := [key for key in outputs if key in defaults]:
+            msg = f"Form `{fn_name}` has default values for outputs {defaulted}!"
             raise ModelError(msg)
         return cls(
             outputs=outputs,
             inputs=tuple(p for p in parameters if p not in outputs),
             function=function,
-            name=name or function.__name__,
+            name=name or fn_name,
             description=description,
+            defaults=defaults,
         )
 
     return decorator
@@ -133,7 +160,7 @@ def equation(output, name="", description=""):
     r"""Produce an `Equation` from an ordinary Python function by naming the
     output"""
     def decorator(function):
-        inputs = _keyword_parameters(function)
+        inputs, defaults = _keyword_parameters(function)
         if output in inputs:
             msg = f"Equation `{function.__name__}` takes its own output as input!"
             raise ModelError(msg)
@@ -143,6 +170,7 @@ def equation(output, name="", description=""):
             function=function,
             name=name or function.__name__,
             description=description,
+            defaults=defaults,
         )
 
     return decorator
@@ -181,6 +209,7 @@ def rename(component: VariationalForm | Equation, name: str, /, **variables: str
         name=name,
         inputs=tuple(names[key] for key in component.inputs),
         function=function,
+        defaults={names[key]: val for key, val in component.defaults.items()},
         **outputs,
     )
 
@@ -265,6 +294,25 @@ def _validate(graph: networkx.DiGraph):
         raise ModelError(f"Equations {unused} are not used by any form!")
 
 
+def _get_defaults(components: list[VariationalForm | Equation]) -> dict[str, Any]:
+    r"""Return the default values of inputs that have them"""
+    # Outputs never have defaults, so this includes state and derived variables
+    required = {
+        name
+        for component in components
+        for name in (*component.inputs, *_outputs(component))
+        if name not in component.defaults
+    }
+
+    defaults = {}
+    for component in components:
+        for name, value in component.defaults.items():
+            if name not in required and defaults.setdefault(name, value) != value:
+                raise ModelError(f"Inconsistent default values for `{name}`!")
+
+    return defaults
+
+
 def _evaluation_schedule(graph: networkx.DiGraph) -> list[Equation]:
     r"""Return the equations in an order where each one only depends on the
     inputs, the state variables, and the outputs of earlier equations"""
@@ -286,6 +334,14 @@ def _evaluation_schedule(graph: networkx.DiGraph) -> list[Equation]:
     ]
 
 
+def _close_matches(expected, given):
+    return [
+        f"`{matches[0]}` -> `{name}`"
+        for name in expected
+        if (matches := difflib.get_close_matches(name, given, n=1))
+    ]
+
+
 class Model:
     r"""Generic class describing arbitrary physics models; consists of a
     collection of forms and of equations for derived variables"""
@@ -294,6 +350,7 @@ class Model:
         _validate(self.graph)
         self.forms = list(forms)
         self.equations = _evaluation_schedule(self.graph)
+        self.defaults = _get_defaults(self.forms + self.equations)
 
     def _variables(self, kind: str) -> list[str]:
         return [var for var, k in self.graph.nodes(data="kind") if k == kind]
@@ -305,7 +362,8 @@ class Model:
 
     @property
     def inputs(self) -> list[str]:
-        r"""The variables that the user must supply"""
+        r"""The variables that the user supplies; the ones in `defaults` are
+        optional"""
         return self._variables("input")
 
     @property
@@ -314,26 +372,29 @@ class Model:
         return self._variables("derived")
 
     def _check_arguments(self, kwargs):
-        required = self.inputs + self.outputs
-        if not (missing := [key for key in required if key not in kwargs]):
-            return
-
         known = {*self.inputs, *self.outputs, *self.derived}
         unknown = [key for key in kwargs if key not in known]
-        hints = [
-            f"`{matches[0]}` -> `{name}`"
-            for name in missing
-            if (matches := difflib.get_close_matches(name, unknown, n=1))
+        missing = [
+            key for key in self.inputs + self.outputs
+            if not (key in kwargs or key in self.defaults)
         ]
-        msg = f"No values supplied for {missing}!"
-        if hints:
-            msg += f" Possible misspellings: {', '.join(hints)}"
-        raise ModelError(msg)
+
+        if missing:
+            matches = _close_matches(missing, unknown)
+            hint = f" Possible misspellings: {', '.join(matches)}" if matches else ""
+            raise ModelError(f"No values supplied for {missing}!" + hint)
+
+        # A misspelled optional argument isn't missing, so it would silently
+        # fall back to its default value
+        unset = [key for key in self.defaults if key not in kwargs]
+        if typos := _close_matches(unset, unknown):
+            msg = f"Possible misspellings of optional arguments: {', '.join(typos)}"
+            raise ModelError(msg)
 
     def form(self, **kwargs) -> firedrake.Form:
         self._check_arguments(kwargs)
 
-        values = dict(kwargs)
+        values = {**self.defaults, **kwargs}
         for eqn in self.equations:
             values[eqn.output] = eqn.evaluate(**values)
         return sum(form.form(**values) for form in self.forms)

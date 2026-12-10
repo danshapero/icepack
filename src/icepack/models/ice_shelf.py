@@ -12,49 +12,65 @@
 
 import firedrake
 from firedrake import inner, sym, grad, div, tr, dx, ds
-from .model import minimization_form
-from . import legacy
+from .model import minimization_form, Model, rename
+from . import legacy, transport
 
 
-_ssa_description = r"""
+_viscous_power_description = r"""
 The shallow shelf approximation (SSA) is a momentum balance model for glaciers
-that applies when the ice is thin and floating in hydrostatic equilibrium on a
-body of water. The $xx$, $xy$, and $yy$ components of the strain rate tensor
-are much larger than the others. In hydrostatic equilibrium, the surface
-elevation $s$ is
-$$s = -\rho_I / \rho_W \cdot h$$
-where $h$ is the ice thickness. The SSA velocity is the solution of a nonlinear
-system of partial differential equations. We can also describe this PDE as an
-optimization problem.
-The quantity to be minimized is
-$$J(u) = \int_\Omega\left(\frac{2n}{n + 1}hA^{-1/n}|\dot\varepsilon(u)|_{\mathscr C}^{\frac{1}{n} + 1} - \varrho gh^2\nabla\cdot u\right)\mathrm dx$$
+that applies when the ice is thin and when the $xx$, $xy$, and $yy$ components
+of the strain rate tensor are much larger than the others. The SSA velocity is
+the minimizer of a power dissipation functional. The viscous part of that
+functional is
+$$J(u) = \frac{2n}{n + 1}\int_\Omega hA^{-1/n}|\dot\varepsilon(u)|_{\mathscr C}^{\frac{1}{n} + 1}\mathrm dx$$
+where
+$$\dot\varepsilon(u) = \frac{1}{2}\left(\nabla u + \nabla u^\top\right)$$
+is the strain rate tensor and $\mathscr C$ is a dimensionless rank-4 tensor
+that acts on the strain rate like so:
+$$\mathscr C\dot\varepsilon = \frac{\dot\varepsilon + \text{tr}(\dot\varepsilon)I}{2}.$$
 """
 
 
-@minimization_form(outputs="velocity", description=_ssa_description)
-def shallow_shelf_power(
-    *,
-    velocity,
-    thickness,
-    fluidity,
-    ice_density,
-    water_density,
-    gravity,
-    flow_law_exponent,
-):
-    u, h, A = velocity, thickness, fluidity
-    ρ_I, ρ_W, g, n = ice_density, water_density, gravity, flow_law_exponent
-    ρ = ρ_I * (1 - ρ_I / ρ_W)
-
+@minimization_form(outputs="velocity", description=_viscous_power_description)
+def viscous_power(*, velocity, thickness, fluidity, flow_law_exponent):
+    u, h, A, n = velocity, thickness, fluidity, flow_law_exponent
     ε = sym(grad(u))
     ε_II = (inner(ε, ε) + tr(ε)**2) / 2
     B = A ** (-1 / n)
-    # TODO: regularization
-    G_viscosity = 2 * n / (n + 1) * h * B * ε_II ** ((1 + n) / (2 * n))
-    G_gravity = 0.5 * ρ * g * h**2 * div(u)
-
-    return (G_viscosity - G_gravity) * dx
+    return 2 * n / (n + 1) * h * B * ε_II ** ((1 + n) / (2 * n)) * dx
 
 
-def IceShelf(*args, **kwargs):
-    return legacy.ice_shelf.IceShelf(*args, **kwargs)
+_gravity_power_description = r"""
+The shallow shelf approximation (SSA) is a momentum balance model for glaciers
+that applies when the ice is thin and the membrane parts of the strain rate
+tensor are larger than the others. When the ice is floating and in hydrostatic
+equilibrium, there is no basal drag and the surface elevation $s$ is
+$$s = -\rho_I / \rho_W \cdot h$$
+where $h$ is the ice thickness. The gravitational part of the power dissipation
+functional simplifies compared to the expression for grounded ice:
+$$J(u) = -\frac{1}{2}\int_\Omega\varrho gh^2\nabla\cdot u\;\mathrm dx$$
+where
+$$\varrho = \rho_I\left(1 - \rho_I/\rho_W\right)$$
+is the reduced density of ice over water.
+"""
+
+
+@minimization_form(outputs="velocity", description=_gravity_power_description)
+def gravity_power(*, velocity, thickness, ice_density, water_density, gravity):
+    u, h = velocity, thickness
+    ρ_I, ρ_W, g = ice_density, water_density, gravity
+    ρ = ρ_I * (1 - ρ_I / ρ_W)
+    return 0.5 * ρ * g * h**2 * div(u)
+
+
+def IceShelf(**kwargs):
+    if (variant := kwargs.get("variant", "legacy")) == "legacy":
+        return legacy.ice_shelf.IceShelf(**kwargs)
+
+    names = {"field": "thickness", "sources": "accumulation"}
+    mass_balance = rename(transport.transport_form, "mass_balance", **names)
+
+    if variant == "primal":
+        return Model([viscous_power, gravity_power, mass_balance])
+
+    raise ValueError("`variant` must be `primal`, `dual`, or `legacy`!")

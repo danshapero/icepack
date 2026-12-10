@@ -8,33 +8,7 @@ from firedrake import (
 )
 import ufl
 import icepack
-from icepack.models import (
-    Model, equation, variational_form, get_test_function, shallow_ice
-)
-
-
-mass_balance_description = r"""
-The mass balance equation is a transport equation for the ice thickness $h$:
-$$\frac{\partial h}{\partial t} + \nabla\cdot hu = \dot a$$
-where $u$ is the depth-average ice velocity and $\dot a$ is the accumulation
-minus ablation.
-"""
-@variational_form(outputs="thickness", description=mass_balance_description)
-def mass_balance_form(*, thickness, velocity, accumulation):
-    h, u, a = thickness, velocity, accumulation
-    φ = get_test_function(h)
-    return (Dt(h) * φ - h * inner(u, grad(φ)) - a * φ) * dx
-
-
-@equation(output="surface")
-def surface_equation(*, thickness, bed):
-    b, h = bed, thickness
-    return b + h
-
-
-model = Model(
-    [mass_balance_form], [shallow_ice.shallow_ice_velocity, surface_equation]
-)
+from icepack.models import ShallowIce
 
 
 def test_dome_problem():
@@ -66,6 +40,7 @@ def test_dome_problem():
     constants = {"fluidity": A, "density": ρ, "gravity": g, "flow_law_exponent": n}
     inputs = {"bed": b, "accumulation": 0.0}
     fields = {"thickness": h}
+    model = ShallowIce(variant="thickness")
     F = model.form(**fields, **inputs, **constants)
 
     lower, upper = firedrake.Function(Q), firedrake.Function(Q)

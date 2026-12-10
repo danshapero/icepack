@@ -8,7 +8,13 @@ import ufl
 import numpy as np
 import pytest
 from icepack.models import (
-    Model, equation, minimization_form, variational_form, rename, get_test_function
+    Model,
+    equation,
+    minimization_form,
+    variational_form,
+    rename,
+    get_test_function,
+    transport,
 )
 from icepack.models.model import MinimizationForm, ModelError
 
@@ -84,24 +90,6 @@ def test_time_dependent_mixed_diffusion():
 
 
 def test_solid_body_rotation():
-    @variational_form(outputs=["concentration"])
-    def transport(*, concentration, velocity, concentration_inflow, inflow_ids):
-        ρ, u = concentration, velocity
-        ρ_in = concentration_inflow
-
-        ψ = get_test_function(ρ)
-
-        F_cells = (Dt(ρ) * ψ - inner(ρ * u, grad(ψ))) * dx
-
-        mesh = ufl.domain.extract_unique_domain(ρ)
-        n = firedrake.FacetNormal(mesh)
-        q = ρ * max_value(0, inner(u, n))
-        F_facets = jump(q) * jump(ψ) * dS
-        F_outflow = q * ψ * ds
-        F_inflow = ρ_in * min_value(0, inner(u, n)) * ψ * ds(inflow_ids)
-
-        return F_cells + F_facets + F_outflow + F_inflow
-
     @equation(output="velocity")
     def solid_body_rotation(*, position):
         x, y = position
@@ -113,19 +101,16 @@ def test_solid_body_rotation():
 
     x = firedrake.SpatialCoordinate(mesh)
     ρ = firedrake.Function(Q)
-    inputs = {
-        "position": x,
-        "inflow_ids": tuple(),
-        "concentration_inflow": Constant(0.0),
-    }
 
     ξ = Constant((0.25, 0.25))
     r = Constant(0.25)
     ρ_initial = firedrake.max_value(0, 1 - inner(x - ξ, x - ξ) / r**2)
     ρ.project(ρ_initial)
 
-    model = Model(forms=[transport], equations=[solid_body_rotation])
-    F = model.form(concentration=ρ, **inputs)
+    names = {"field": "concentration", "field_in": "concentration_in"}
+    form = rename(transport.transport_form, "transport_form", **names)
+    model = Model([form], equations=[solid_body_rotation])
+    F = model.form(concentration=ρ, position=x, sources=0)
 
     method = irksome.BackwardEuler()
     t = Constant(0.0)

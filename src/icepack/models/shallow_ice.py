@@ -12,8 +12,8 @@
 
 import firedrake
 from firedrake import inner, grad, dx
-from .model import equation, variational_form, get_test_function
-from . import legacy
+from .model import equation, Model, rename
+from . import legacy, transport
 
 
 _sia_description = r"""
@@ -42,5 +42,27 @@ def shallow_ice_velocity(
     return 2 * h * A / (n + 2) * τ**(n - 1) * τ
 
 
-def ShallowIce(*args, **kwargs):
-    return legacy.shallow_ice.ShallowIce(*args, **kwargs)
+_surface_eqn_description = r"""
+The surface elevation for a grounded glacier of thickness $h$ over a bed with
+elevation $b$ is just $b + h$. This is a little trivial but for marine-
+terminating glaciers we have more complicated expressions.
+"""
+
+
+@equation(output="surface", description=_surface_eqn_description)
+def surface_equation(*, thickness, bed):
+    h, b = thickness, bed
+    return b + h
+
+
+def ShallowIce(**kwargs):
+    if (variant := kwargs.get("variant", "legacy")) == "legacy":
+        return legacy.shallow_ice.ShallowIce(**kwargs)
+
+    names = {"field": "thickness", "field_in": "thickness_in"}
+    mass_balance = rename(transport.transport_form, "mass_balance", **names)
+
+    if variant == "thickness":
+        return Model([mass_balance], [shallow_ice_velocity, surface_equation])
+
+    raise ValueError("`variant` must be either `legacy` or `thickness`!")
