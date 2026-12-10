@@ -34,11 +34,8 @@ def test_dome_problem():
     T = Constant(268.15)
     A = icepack.rate_factor(T)
 
-    ρ = Constant(icepack.constants.ice_density)
-    g = Constant(icepack.constants.gravity)
-    n = 3
-    constants = {"fluidity": A, "density": ρ, "gravity": g, "flow_law_exponent": n}
-    inputs = {"bed": b, "accumulation": 0.0}
+    constants = {"fluidity": A}
+    inputs = {"bed": b, "sources": 0.0}
     fields = {"thickness": h}
     model = ShallowIce(variant="thickness")
     F = model.form(**fields, **inputs, **constants)
