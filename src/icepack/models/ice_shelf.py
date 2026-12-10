@@ -14,6 +14,7 @@ import firedrake
 from firedrake import inner, sym, grad, div, tr, dx, ds
 from .model import minimization_form, Model, rename
 from . import legacy, transport
+from icepack import constants
 
 
 _viscous_power_description = r"""
@@ -32,7 +33,9 @@ $$\mathscr C\dot\varepsilon = \frac{\dot\varepsilon + \text{tr}(\dot\varepsilon)
 
 
 @minimization_form(outputs="velocity", description=_viscous_power_description)
-def viscous_power(*, velocity, thickness, fluidity, flow_law_exponent):
+def viscous_power(
+    *, velocity, thickness, fluidity, flow_law_exponent=constants.glen_flow_law,
+):
     u, h, A, n = velocity, thickness, fluidity, flow_law_exponent
     ε = sym(grad(u))
     ε_II = (inner(ε, ε) + tr(ε)**2) / 2
@@ -56,11 +59,18 @@ is the reduced density of ice over water.
 
 
 @minimization_form(outputs="velocity", description=_gravity_power_description)
-def gravity_power(*, velocity, thickness, ice_density, water_density, gravity):
+def gravity_power(
+    *,
+    velocity,
+    thickness,
+    ice_density=constants.ice_density,
+    water_density=constants.water_density,
+    gravity=constants.gravity,
+):
     u, h = velocity, thickness
     ρ_I, ρ_W, g = ice_density, water_density, gravity
     ρ = ρ_I * (1 - ρ_I / ρ_W)
-    return 0.5 * ρ * g * h**2 * div(u)
+    return -0.5 * ρ * g * h**2 * div(u) * dx
 
 
 def IceShelf(**kwargs):

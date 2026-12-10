@@ -12,6 +12,7 @@
 
 import firedrake
 from firedrake import inner, grad, dx
+from icepack import constants
 from .model import equation, Model, rename
 from . import legacy, transport
 
@@ -33,7 +34,13 @@ where $A$ is the fluidity and $n$ is the flow law exponent.
 
 @equation(output="velocity", description=_sia_description)
 def shallow_ice_velocity(
-    *, thickness, surface, fluidity, density, gravity, flow_law_exponent
+    *,
+    thickness,
+    surface,
+    fluidity,
+    density=constants.ice_density,
+    gravity=constants.gravity,
+    flow_law_exponent=constants.glen_flow_law,
 ):
     h, s = thickness, surface
     A, ρ, g, n = fluidity, density, gravity, flow_law_exponent
