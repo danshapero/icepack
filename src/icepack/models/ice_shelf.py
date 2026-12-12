@@ -77,7 +77,7 @@ def IceShelf(**kwargs):
     if (variant := kwargs.get("variant", "legacy")) == "legacy":
         return legacy.ice_shelf.IceShelf(**kwargs)
 
-    names = {"field": "thickness", "sources": "accumulation"}
+    names = {"field": "thickness", "field_in": "thickness_in"}
     mass_balance = rename(transport.transport_form, "mass_balance", **names)
 
     if variant == "primal":
