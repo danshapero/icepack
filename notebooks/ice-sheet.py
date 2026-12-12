@@ -48,10 +48,11 @@
 import numpy as np
 import tqdm.auto as tqdm
 import firedrake
-from firedrake import sqrt, exp, min_value, max_value, Constant, Function
+from firedrake import sqrt, exp, min_value, max_value, Constant, Function, dx
 import irksome
 import icepack
 import icepack.plot
+import matplotlib.pyplot as plt
 from matplotlib.animation import FuncAnimation
 from IPython.display import HTML
 
@@ -108,7 +109,7 @@ b_base = Constant(400)
 b_max = Constant(1400)
 
 # Radius of the plateau interior
-ro = 125e3
+ro = Constant(125e3)
 
 # Radius of the ridge
 Ro = Constant(200e3)
@@ -258,13 +259,33 @@ model.graph
 # %% [markdown]
 # We want to keep the initial thickness around so that we can compare the final thickness to it.
 # So we'll make a copy of the initial thickness, and this will be the variable that we'll evolve in time.
-# Then we'll pack the thickness, the bed topography, and the accumulation rate into a dictionary of all the fields that we need.
-# Finally we'll create a 
 
 # %%
 h = h_initial.copy(deepcopy=True)
-a = firedrake.Function(Q)
 
+# %% [markdown]
+# The final piece of input we need is the accumulation rate.
+# The accumulation rate is negative at low elevations and positive at high elevations.
+# Here we'll assume it's piecewise linear above and below the equilibrium line altitude.
+
+# %%
+a_max = Constant(1.0)
+ela = Constant(1800.0)
+δa_δs = Constant(1e-3)
+s = b + h
+a_expr = min_value(a_max, δa_δs * (s - ela))
+a = firedrake.Function(Q).interpolate(a_expr)
+
+# %%
+fig, ax = icepack.plot.subplots()
+colors = firedrake.tripcolor(a, vmin=-1.0, vmax=+1.0, cmap="RdBu", axes=ax)
+fig.colorbar(colors);
+
+# %% [markdown]
+# Then we'll pack the thickness, the bed topography, and the accumulation rate into a dictionary of all the fields that we need.
+# Finally the model will create the variational form.
+
+# %%
 T = Constant(254.15)
 fields = {"thickness": h, "bed": b, "sources": a, "fluidity": icepack.rate_factor(T)}
 F = model.form(**fields)
@@ -283,6 +304,7 @@ params = {
     "form_compiler_parameters": {"quadrature_degree": 6},
     "solver_parameters": {
         "snes_type": "vinewtonrsls",
+        "snes_linesearch_type": "secant",
         "pc_type": "lu",
         "pc_factor_mat_solver_type": "mumps",
         "snes_monitor": ":sia-test.log",
@@ -297,8 +319,8 @@ params = {
 # %%
 method = irksome.BackwardEuler()
 t = Constant(0.0)
-final_time = 100e3
-num_steps = 1000
+final_time = 50e3
+num_steps = 500
 timestep = final_time / num_steps
 dt = Constant(timestep)
 solver = irksome.TimeStepper(F, method, t, dt, h, **params)
@@ -314,12 +336,30 @@ hs = [h.copy(deepcopy=True)]
 for step in tqdm.trange(num_steps):
     solver.advance()
     hs.append(h.copy(deepcopy=True))
+    a.interpolate(a_expr)
+
+# %% [markdown]
+# The first thing that we should look at is how the total volume of ice in the system is changing in time.
+# By about 50,000 years in, the relative change in volume from one step to the next is less than $10{}^{-6}$.
+
+# %%
+volumes = np.array([firedrake.assemble(h * dx) for h in tqdm.tqdm(hs)]) / 1e9
+
+# %%
+fig, ax = plt.subplots()
+times = np.linspace(0, final_time, num_steps + 1)
+ax.set_xlabel("Time (years)")
+ax.set_ylabel("Ice volume (km³)")
+ax.plot(times, volumes / 1e9);
 
 # %% [markdown]
 # ### Visualization
 #
 # The acronym "CFD" officially stands for "computational fluid dynamics" and unofficially for "colorful fluid dynamics".
 # Here I'll show you how to make a movie of a simulation result.
+# As always, we need to make a figure and an axis object.
+# Next we'll make a color plot of the initial ice thickness using the Firedrake wrapper around matplotlib's `tripcolor` function.
+# We'll capture the result of the color plot into a variable `colors`, which we'll need in a moment.
 
 # %%
 # %%capture
@@ -327,16 +367,35 @@ for step in tqdm.trange(num_steps):
 fig, ax = icepack.plot.subplots()
 ax.set_axis_off()
 
-colors = firedrake.tripcolor(hs[0], axes=ax, num_sample_points=4)
+kw = {"vmin": 0, "vmax": 3e3, "num_sample_points": 4}
+colors = firedrake.tripcolor(hs[0], axes=ax, **kw)
 fig.colorbar(colors);
 
+# %% [markdown]
+# If we had to call `tripcolor` for every frame of the animation, it would take a frustratingly long time to render.
+# Instead, we can provide updated values of the thickness in each step and pass them to `colors`.
+# The variable `fn_plotter` that we make next will quickly evaluate the thickness in each cell.
+# The `animate` function feeds the updated thicknesses we get from `fn_plotter` to `colors` in each frame.
+
+# %%
 fn_plotter = firedrake.FunctionPlotter(mesh, num_sample_points=4)
 def animate(h):
     colors.set_array(fn_plotter(h))
 
 
+# %% [markdown]
+# To make an animation, we need to specify (1) a figure containing the initial canvas, (2) the function describing what to do in each frame, (3) an iterable object containing the data that this function needs to draw something new, and (4) the framerate in milliseconds.
+# Here we're using the list of thicknesses as the iterable object and the `animate` function that we defined above.
+# I'm passing the list of thicknesses through `tqdm` so that we can see how long the animation will take to render.
+# I've taken the frame rate to be 60 frames per second.
+
 # %%
-animation = FuncAnimation(fig, animate, tqdm.tqdm(hs), interval=1e3/60)
+frames_per_sec = 60
+animation = FuncAnimation(fig, animate, tqdm.tqdm(hs), interval=1e3 / frames_per_sec)
+
+# %% [markdown]
+# Finally, we need to render the animation.
+# Here I'm rendering it directly into the notebook, but you can also save it to a file.
 
 # %%
 HTML(animation.to_html5_video())
