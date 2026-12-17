@@ -411,12 +411,14 @@ class Model:
         from a blunt initial guess for the velocity.
         """
         sfields = {fields} if isinstance(fields, str) else set(fields)
+        if not sfields.issubset(self.outputs):
+            raise ModelError(f"{sfields} are not a subset of {self.outputs}!")
 
         # Make a graph obtained by removing any form that doesn't output a
         # field in the input list
         removable = [
             var for var, kind in self.graph.nodes(data="kind")
-            if kind == "form" and not sfields.issubset(self.graph.successors(var))
+            if kind == "form" and sfields.isdisjoint(self.graph.successors(var))
         ]
         graph = self.graph.copy()
         graph.remove_nodes_from(removable)
