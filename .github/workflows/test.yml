@@ -22,8 +22,7 @@ jobs:
         run: |
           python3 -m ipykernel install --user --name=firedrake
           python3 -m pip install --editable ".[pygmsh]"
-      - name: Run all tests
-        parallel:
+      - parallel:
           - name: Run unit tests
             run: pytest test/*.py
           - name: Run legacy tests
