@@ -424,13 +424,6 @@ class Model:
         # The forms and equations that are a part of the sub-model are the
         # ancestors of the input fields in this pruned graph
         ancestors = set().union(*[networkx.ancestors(graph, f) for f in sfields])
-        form_names = [
-            name for name in ancestors if graph.nodes[name]["kind"] == "form"
-        ]
-        eqn_names = [
-            name for name in ancestors if graph.nodes[name]["kind"] == "equation"
-        ]
-
-        forms = [form for form in self.forms if form.name in form_names]
-        eqns = [eqn for eqn in self.equations if eqn.name in eqn_names]
+        forms = [form for form in self.forms if form.name in ancestors]
+        eqns = [eqn for eqn in self.equations if eqn.name in ancestors]
         return Model(forms=forms, equations=eqns)
