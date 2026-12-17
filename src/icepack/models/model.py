@@ -403,6 +403,13 @@ class Model:
         return sum(form.form(**values) for form in self.forms)
 
     def submodel(self, fields: str | list[str]) -> Self:
+        r"""Extract the smallest model contained in this one whose outputs
+        include the field(s) supplied
+
+        This routine is used to initialize the system in a consistent starting
+        state, for example by solving the momentum balance equation on its own
+        from a blunt initial guess for the velocity.
+        """
         sfields = {fields} if isinstance(fields, str) else set(fields)
 
         # Make a graph obtained by removing any form that doesn't output a
