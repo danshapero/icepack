@@ -23,7 +23,9 @@ jobs:
           python3 -m pip install --editable ".[pygmsh]"
       - parallel:
           - name: Run unit tests
-            run: pytest
+            run: pytest test/*.py
+          - name: Run legacy tests
+            run: pytest test/legacy/
           - name: Run example notebooks
             run: |
               jupyter nbconvert --to notebook --execute notebooks/tutorials/02-synthetic-ice-shelf.ipynb
