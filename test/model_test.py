@@ -243,7 +243,7 @@ def test_submodel_with_equation():
 
     @equation(output="surface")
     def surface_eqn(*, thickness, ice_density, water_density):
-        h, ρ_I, ρ_W = h, ice_density, water_density
+        h, ρ_I, ρ_W = thickness, ice_density, water_density
         return (1 - ρ_I / ρ_W) * h
 
     ice_shelf = IceShelf(variant="primal")
