@@ -16,7 +16,7 @@ from dataclasses import dataclass, field, replace
 import difflib
 import inspect
 import numbers
-from typing import Any
+from typing import Any, Self
 import networkx
 import firedrake
 import ufl
@@ -401,3 +401,29 @@ class Model:
         for eqn in self.equations:
             values[eqn.output] = eqn.evaluate(**values)
         return sum(form.form(**values) for form in self.forms)
+
+    def submodel(self, fields: str | list[str]) -> Self:
+        sfields = {fields} if isinstance(fields, str) else set(fields)
+
+        # Make a graph obtained by removing any form that doesn't output a
+        # field in the input list
+        removable = [
+            var for var, kind in self.graph.nodes(data="kind")
+            if kind == "form" and not sfields.issubset(self.graph.successors(var))
+        ]
+        graph = self.graph.copy()
+        graph.remove_nodes_from(removable)
+
+        # The forms and equations that are a part of the sub-model are the
+        # ancestors of the input fields in this pruned graph
+        ancestors = set().union(*[networkx.ancestors(graph, f) for f in sfields])
+        form_names = [
+            name for name in ancestors if graph.nodes[name]["kind"] == "form"
+        ]
+        eqn_names = [
+            name for name in ancestors if graph.nodes[name]["kind"] == "equation"
+        ]
+
+        forms = [form for form in self.forms if form.name in form_names]
+        eqns = [eqn for eqn in self.equations if eqn.name in eqn_names]
+        return Model(forms=forms, equations=eqns)

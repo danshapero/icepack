@@ -15,6 +15,7 @@ from icepack.models import (
     rename,
     get_test_function,
     transport,
+    IceShelf,
 )
 from icepack.models.model import MinimizationForm, ModelError
 
@@ -223,3 +224,33 @@ def test_composite_rheology():
     error = firedrake.norm(z.subfunctions[1] - exact) / firedrake.norm(exact)
     print(f"|φ - exact| / |exact|: {error:.3f}")
     assert error < 5e-2
+
+
+def test_submodel():
+    model = IceShelf(variant="primal")
+    submodel = model.submodel("velocity")
+
+    assert submodel.outputs == ["velocity"]
+    inputs = ["thickness", "fluidity"]
+    constants = ["flow_law_exponent", "gravity", "ice_density", "water_density"]
+    assert set(submodel.inputs) == set(inputs + constants)
+
+
+def test_submodel_with_equation():
+    @equation(output="sources")
+    def smb_eqn(*, surface, ela, lapse_rate):
+        return lapse_rate * (surface - ela)
+
+    @equation(output="surface")
+    def surface_eqn(*, thickness, ice_density, water_density):
+        h, ρ_I, ρ_W = h, ice_density, water_density
+        return (1 - ρ_I / ρ_W) * h
+
+    ice_shelf = IceShelf(variant="primal")
+    model = Model(ice_shelf.forms, [smb_eqn, surface_eqn])
+
+    submodel = model.submodel("velocity")
+    assert submodel.outputs == ["velocity"]
+    inputs = ["thickness", "fluidity"]
+    constants = ["flow_law_exponent", "gravity", "ice_density", "water_density"]
+    assert set(submodel.inputs) == set(inputs + constants)
