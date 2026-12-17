@@ -22,11 +22,15 @@ jobs:
         run: |
           python3 -m ipykernel install --user --name=firedrake
           python3 -m pip install --editable ".[pygmsh]"
-      - name: Run unit tests
-        run: pytest
-      - name: Run example notebooks
-        run: |
-          jupyter nbconvert --to notebook --execute notebooks/tutorials/02-synthetic-ice-shelf.ipynb
-          jupyter nbconvert --to notebook --execute notebooks/how-to/01-performance.ipynb
-          jupyter nbconvert --to notebook --execute notebooks/how-to/02-checkpointing.ipynb
-          jupyter nbconvert --to notebook --execute notebooks/how-to/03-adaptivity.ipynb
+      - name: Run all tests
+        parallel:
+          - name: Run unit tests
+            run: pytest test/*.py
+          - name: Run legacy tests
+            run: pytest test/legacy/
+          - name: Run example notebooks
+            run: |
+              jupyter nbconvert --to notebook --execute notebooks/tutorials/02-synthetic-ice-shelf.ipynb
+              jupyter nbconvert --to notebook --execute notebooks/how-to/01-performance.ipynb
+              jupyter nbconvert --to notebook --execute notebooks/how-to/02-checkpointing.ipynb
+              jupyter nbconvert --to notebook --execute notebooks/how-to/03-adaptivity.ipynb
