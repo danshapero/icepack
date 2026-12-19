@@ -69,7 +69,9 @@ def _repr_markdown(component) -> str:
     inputs = ", ".join(show(name) for name in component.inputs)
     outputs = ", ".join(f"`{name}`" for name in _outputs(component))
     cls = type(component).__name__
-    header = f"**{cls}** `{component.name}`: {inputs} → {outputs}"
+    weight = float(getattr(component, "weight", 1.0))
+    scale = {1.0: "", -1.0: "-"}.get(weight, f"{weight:.3g} × ")
+    header = f"**{cls}** {scale}`{component.name}`: {inputs} → {outputs}"
     return f"{header}\n\n{inspect.cleandoc(component.description)}"
 
 
@@ -96,19 +98,32 @@ class VariationalForm:
     function: Callable
     name: str
     description: str = ""
+    weight: float | firedrake.Constant = 1.0
     defaults: dict[str, Any] = field(default_factory=dict, hash=False)
 
     _repr_markdown_ = _repr_markdown
 
     def form(self, **kwargs) -> firedrake.Form:
         kw = {key: kwargs[key] for key in self.inputs + self.outputs}
-        return self.function(**kw)
+        return self.weight * self.function(**kw)
+
+    def __rmul__(self, value: float | firedrake.Constant) -> Self:
+        if not isinstance(value, (numbers.Real, ufl.core.expr.Expr)):
+            msg = f"Expected float or Constant, got {type(value)}"
+            raise TypeError(msg)
+        if not ufl.checks.is_scalar_constant_expression(value):
+            msg = f"Expected scalar constant expression, got {value}"
+            raise TypeError(msg)
+        return replace(self, weight=value * self.weight)
+
+    def __neg__(self) -> Self:
+        return -1.0 * self
 
 
 class MinimizationForm(VariationalForm):
     def objective(self, **kwargs) -> firedrake.Form:
         kw = {key: kwargs[key] for key in self.inputs + self.outputs}
-        return self.function(**kw)
+        return self.weight * self.function(**kw)
 
     def form(self, **kwargs) -> firedrake.Form:
         J = self.objective(**kwargs)

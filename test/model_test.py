@@ -1,10 +1,7 @@
 import irksome
 from irksome import Dt
 import firedrake
-from firedrake import (
-    Constant, inner, max_value, min_value, sym, grad, div, dx, ds, dS, jump
-)
-import ufl
+from firedrake import assemble, Constant, inner, grad, div, dx
 import numpy as np
 import pytest
 from icepack.models import (
@@ -20,11 +17,24 @@ from icepack.models import (
 from icepack.models.model import MinimizationForm, ModelError
 
 
-description = r"""
+diffusion_description = r"""
+The diffusion equation
+$$-\nabla\cdot k\nabla\phi = f$$
+"""
+@minimization_form(outputs="potential", description=diffusion_description)
+def diffusion(*, potential, conductivity, sources):
+    φ = potential
+    k, f = conductivity, sources
+    return (0.5 * k * inner(grad(φ), grad(φ)) - f * φ) * dx
+
+
+mixed_diffusion_description = r"""
 The potential equation
 $$\nabla\cdot u = f, \quad k^{-1}u + \nabla\phi = 0$$
 """
-@minimization_form(outputs=["potential", "flux"], description=description)
+@minimization_form(
+    outputs=["potential", "flux"], description=mixed_diffusion_description
+)
 def mixed_diffusion(*, potential, flux, conductivity, sources):
     φ, u = potential, flux
     k, f = conductivity, sources
@@ -55,6 +65,22 @@ def test_mixed_diffusion_equation():
     relative_error = firedrake.norm(φ - exact) / firedrake.norm(exact)
     print(f"|φ - exact| / |exact|: {relative_error:.2f}")
     assert relative_error < 5e-2
+
+
+def test_weighted_form():
+    mesh = firedrake.UnitDiskMesh(5)
+    cg1 = firedrake.FiniteElement("CG", "triangle", 1)
+    Q = firedrake.FunctionSpace(mesh, cg1)
+    φ = firedrake.Function(Q)
+    kw = {"potential": φ, "conductivity": Constant(1.0), "sources": Constant(1.0)}
+
+    w = Constant(2.0)
+    G = assemble(diffusion.form(**kw)).riesz_representation()
+    Gw = assemble((w * diffusion).form(**kw)).riesz_representation()
+    assert firedrake.norm(w * G - Gw) / firedrake.norm(w * G) < 1e-12
+
+    Gm = assemble((-diffusion).form(**kw)).riesz_representation()
+    assert firedrake.norm(G + Gm) / firedrake.norm(G) < 1e-12
 
 
 def test_time_dependent_mixed_diffusion():
@@ -233,6 +259,11 @@ def test_submodel():
     assert submodel.outputs == ["velocity"]
     inputs = ["thickness", "fluidity"]
     constants = ["flow_law_exponent", "gravity", "ice_density", "water_density"]
+    assert set(submodel.inputs) == set(inputs + constants)
+
+    model = IceShelf(variant="dual")
+    submodel = model.submodel(["membrane_stress", "velocity"])
+    assert submodel.outputs == ["membrane_stress", "velocity"]
     assert set(submodel.inputs) == set(inputs + constants)
 
 

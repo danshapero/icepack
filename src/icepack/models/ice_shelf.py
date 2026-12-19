@@ -12,17 +12,23 @@
 
 import firedrake
 from firedrake import inner, sym, grad, div, tr, dx, ds
+import ufl
 from .model import minimization_form, Model, rename
 from . import legacy, transport
 from icepack import constants
 
 
-_viscous_power_description = r"""
+_viscous_power_preamble = r"""
 The shallow shelf approximation (SSA) is a momentum balance model for glaciers
 that applies when the ice is thin and when the $xx$, $xy$, and $yy$ components
-of the strain rate tensor are much larger than the others. The SSA velocity is
-the minimizer of a power dissipation functional. The viscous part of that
-functional is
+of the strain rate tensor are much larger than the others.
+
+"""
+
+
+_viscous_power_description = _viscous_power_preamble + r"""
+The SSA velocity is the minimizer of a power dissipation functional. The
+viscous part of that functional is
 $$J(u) = \frac{2n}{n + 1}\int_\Omega hA^{-1/n}|\dot\varepsilon(u)|_{\mathscr C}^{\frac{1}{n} + 1}\mathrm dx$$
 where
 $$\dot\varepsilon(u) = \frac{1}{2}\left(\nabla u + \nabla u^\top\right)$$
@@ -43,12 +49,48 @@ def viscous_power(
     return 2 * n / (n + 1) * h * B * ε_II ** ((1 + n) / (2 * n)) * dx
 
 
+_dual_viscous_power_description = _viscous_power_preamble + r"""
+The membrane stress and velocity are the critical point of a power dissipation
+functional. The viscous part of that functional is
+$$L(M, u) = \int_\Omega\left(\frac{2}{n + 1}hA|M|_{\mathscr A}^{n + 1} - hM:\dot\varepsilon\right)\mathrm dx$$
+where
+$$\dot\varepsilon(u) = \frac{1}{2}\left(\nabla u + \nabla u^\top\right)$$
+is the strain rate tensor and $\mathscr A$ is a dimensionless rank-4 tensor
+that acts on the membrane stress like so:
+$$\mathscr AM = \frac{M - \frac{1}{d + 1}\text{tr}(M)I}{2}$$
+and $d$ is the spatial dimension of the domain.
+"""
+
+
+@minimization_form(
+    outputs=["membrane_stress", "velocity"],
+    description=_dual_viscous_power_description,
+)
+def viscous_power_dual(
+    *,
+    membrane_stress,
+    velocity,
+    thickness,
+    fluidity,
+    flow_law_exponent=constants.glen_flow_law,
+):
+    M, u, h = membrane_stress, velocity, thickness
+    A, n = fluidity, flow_law_exponent
+
+    mesh = ufl.domain.extract_unique_domain(u)
+    d = mesh.geometric_dimension
+    M_II = (inner(M, M) - tr(M)**2 / (d + 1)) / 2
+
+    ε = sym(grad(u))
+    return (2 * h * A / (n + 1) * M_II ** ((n + 1) / 2) - h * inner(M, ε)) * dx
+
+
 _gravity_power_description = r"""
 The shallow shelf approximation (SSA) is a momentum balance model for glaciers
 that applies when the ice is thin and the membrane parts of the strain rate
 tensor are larger than the others. When the ice is floating and in hydrostatic
 equilibrium, there is no basal drag and the surface elevation $s$ is
-$$s = -\rho_I / \rho_W \cdot h$$
+$$s = (1 - \rho_I / \rho_W) \cdot h$$
 where $h$ is the ice thickness. The gravitational part of the power dissipation
 functional simplifies compared to the expression for grounded ice:
 $$J(u) = -\frac{1}{2}\int_\Omega\varrho gh^2\nabla\cdot u\;\mathrm dx$$
@@ -82,5 +124,7 @@ def IceShelf(**kwargs):
 
     if variant == "primal":
         return Model([viscous_power, gravity_power, mass_balance])
+    if variant == "dual":
+        return Model([viscous_power_dual, -gravity_power, mass_balance])
 
     raise ValueError("`variant` must be `primal`, `dual`, or `legacy`!")
