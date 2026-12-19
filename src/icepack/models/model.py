@@ -17,6 +17,7 @@ import difflib
 import inspect
 import numbers
 from typing import Any, Self
+import numpy as np
 import networkx
 import firedrake
 import ufl
@@ -120,6 +121,16 @@ class VariationalForm:
         return -1.0 * self
 
 
+def _derivative(J, u):
+    # NOTE: Dirty hack to work around bug in UFL fixed in PR #642, remove once
+    # that PR is released
+    v = get_test_function(u)
+    if isinstance(u, ufl.classes.ListTensor):
+        v = tuple(v[i] for i in np.ndindex(v.ufl_shape))
+        return ufl.derivative(J, u, v)
+    return firedrake.derivative(J, u, v)
+
+
 class MinimizationForm(VariationalForm):
     def objective(self, **kwargs) -> firedrake.Form:
         kw = {key: kwargs[key] for key in self.inputs + self.outputs}
@@ -128,7 +139,7 @@ class MinimizationForm(VariationalForm):
     def form(self, **kwargs) -> firedrake.Form:
         J = self.objective(**kwargs)
         us = [kwargs[key] for key in self.outputs]
-        dJ = sum(firedrake.derivative(J, u, get_test_function(u)) for u in us)
+        dJ = sum(_derivative(J, u) for u in us)
         return ufl.algorithms.expand_derivatives(dJ)
 
 
