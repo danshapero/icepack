@@ -105,6 +105,7 @@ physical_surface = geometry.add_physical_group(2, [plane_surface])
 # %%
 geometry.synchronize()
 gmsh.model.mesh.generate(2)
+gmsh.option.setNumber("Mesh.MshFileVersion", 4.1)
 gmsh.write("ice-shelf.msh")
 gmsh.finalize()
 
