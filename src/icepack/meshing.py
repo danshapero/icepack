@@ -340,6 +340,7 @@ class _MeshGeoJSON:
         if not verbose:
             gmsh.option.setNumber("General.Verbosity", 0)
         gmsh.model.mesh.generate(2)
+        gmsh.option.setNumber("Mesh.MshFileVersion", 4.1)
         gmsh.write(str(filename))
 
 
