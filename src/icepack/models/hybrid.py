@@ -131,7 +131,7 @@ def stresses(**kwargs):
 def horizontal_strain_rate(**kwargs):
     r"""Calculate the horizontal strain rate with corrections for terrain-
     following coordinates"""
-    u, h, s = itemgetter("velocity", "surface", "thickness")(kwargs)
+    u, h, s = itemgetter("velocity", "thickness", "surface")(kwargs)
     mesh = u.function_space().mesh()
     dim = geometric_dimension(mesh)
     ζ = firedrake.SpatialCoordinate(mesh)[dim - 1]
