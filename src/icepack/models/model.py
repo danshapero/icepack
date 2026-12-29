@@ -205,15 +205,91 @@ def equation(output, name="", description=""):
     return decorator
 
 
-def _outputs(component: VariationalForm | Equation) -> tuple[str, ...]:
-    if isinstance(component, Equation):
+@dataclass(frozen=True)
+class BoundaryCondition:
+    r"""A Dirichlet boundary condition for a single state variable
+
+    The IDs of the boundary segments where the condition applies are an input
+    like any other, the name of which is stored in `boundary`."""
+    output: str
+    boundary: str
+    inputs: tuple[str, ...]
+    function: Callable
+    name: str
+    description: str = ""
+    defaults: dict[str, Any] = field(default_factory=dict, hash=False)
+
+    _repr_markdown_ = _repr_markdown
+
+    def bc(self, **kwargs) -> firedrake.DirichletBC:
+        kw = {key: kwargs[key] for key in self.inputs if key != self.boundary}
+        expr = self.function(**kw)
+        q = kwargs[self.output]
+
+        if isinstance(q, firedrake.Function):
+            fn_space = q.function_space()
+        elif isinstance(q, (ufl.indexed.Indexed, ufl.tensors.ListTensor)):
+            z, = ufl.algorithms.analysis.extract_coefficients(q)
+            Z = z.function_space()
+            index = firedrake.split(z).index(q)
+            fn_space = Z.sub(index)
+        else:
+            msg = (
+                f"Expected a `Function` or a component of a split `Function`, "
+                f"received a {type(q)}"
+            )
+            raise ModelError(msg)
+
+        return firedrake.DirichletBC(fn_space, expr, list(kwargs[self.boundary]))
+
+
+def boundary_condition(*, output, boundary, name="", description=""):
+    r"""Produce a `BoundaryCondition` from an ordinary Python function by
+    naming the output and the IDs of the boundary segments"""
+    def decorator(function):
+        inputs, defaults = _keyword_parameters(function)
+        if output in inputs:
+            msg = f"BC `{function.__name__}` takes its own output as input!"
+            raise ModelError(msg)
+        if boundary in (*inputs, output):
+            msg = (
+                f"BC `{function.__name__}` uses `{boundary}` for both the "
+                f"boundary IDs and another variable!"
+            )
+            raise ModelError(msg)
+        return BoundaryCondition(
+            output=output,
+            boundary=boundary,
+            inputs=(*inputs, boundary),
+            function=function,
+            name=name or function.__name__,
+            description=description,
+            defaults=defaults,
+        )
+
+    return decorator
+
+
+Component = VariationalForm | Equation | BoundaryCondition
+
+
+def _outputs(component: Component) -> tuple[str, ...]:
+    if isinstance(component, (Equation, BoundaryCondition)):
         return (component.output,)
     return component.outputs
 
 
-def rename(component: VariationalForm | Equation, name: str, /, **variables: str):
-    r"""Return a copy of a form or equation with a new name and with some of
-    its variables renamed."""
+def _kind(component: Component) -> str:
+    if isinstance(component, Equation):
+        return "equation"
+    if isinstance(component, BoundaryCondition):
+        return "boundary_condition"
+    return "form"
+
+
+def rename(component: Component, name: str, /, **variables: str):
+    r"""Return a copy of a form, equation, or boundary condition with a new
+    name and with some of its variables renamed."""
     names = {key: key for key in component.inputs + _outputs(component)}
     if unknown := [key for key in variables if key not in names]:
         raise ModelError(f"`{component.name}` has no variables {unknown}!")
@@ -228,10 +304,12 @@ def rename(component: VariationalForm | Equation, name: str, /, **variables: str
             **{old_names[key]: value for key, value in kwargs.items()}
         )
 
-    if isinstance(component, Equation):
-        outputs = {"output": names[component.output]}
-    else:
+    if isinstance(component, VariationalForm):
         outputs = {"outputs": tuple(names[key] for key in component.outputs)}
+    else:
+        outputs = {"output": names[component.output]}
+    if isinstance(component, BoundaryCondition):
+        outputs["boundary"] = names[component.boundary]
 
     return replace(
         component,
@@ -244,20 +322,24 @@ def rename(component: VariationalForm | Equation, name: str, /, **variables: str
 
 
 def build_model_graph(
-    forms: Iterable[VariationalForm], equations: Iterable[Equation]
+    forms: Iterable[VariationalForm],
+    equations: Iterable[Equation],
+    boundary_conditions: Iterable[BoundaryCondition] = (),
 ) -> networkx.DiGraph:
     r"""Return a directed graph describing the relationships between variables,
-    forms, and equations
+    forms, equations, and boundary conditions
 
-    Every node has a `kind` attribute which can be one of "form", "equation",
-    "state" if a form solves for them, "derived" if an equation computes them,
-    or "input" otherwise. Edges go from each input variable to a form/equation
-    and from a form/equation to its outputs."""
-    components = [*forms, *equations]
+    Every node has a `kind` attribute. The components are one of "form",
+    "equation", or "boundary_condition". The variables are "state" if a form
+    solves for them, "derived" if an equation computes them, or "input"
+    otherwise. Edges go from each input variable to a component and from a
+    component to its outputs."""
+    components = [*forms, *equations, *boundary_conditions]
 
     fn_names = collections.Counter(component.name for component in components)
     if duplicates := [name for name, count in fn_names.items() if count > 1]:
-        raise ModelError(f"Form / equation names must be unique: {duplicates}")
+        msg = f"Form / equation / BC names must be unique: {duplicates}"
+        raise ModelError(msg)
 
     variables = list(dict.fromkeys(
         variable
@@ -265,13 +347,12 @@ def build_model_graph(
         for variable in (*component.inputs, *_outputs(component))
     ))
     if clashes := [name for name in variables if name in fn_names]:
-        msg = f"Names used for both a variable and a form/equation: {clashes}"
+        msg = f"Names used for both a variable and a form/equation/BC: {clashes}"
         raise ModelError(msg)
 
     graph = networkx.DiGraph()
     for component in components:
-        kind = "equation" if isinstance(component, Equation) else "form"
-        graph.add_node(component.name, kind=kind, component=component)
+        graph.add_node(component.name, kind=_kind(component), component=component)
         graph.add_edges_from((var, component.name) for var in component.inputs)
         graph.add_edges_from((component.name, var) for var in _outputs(component))
 
@@ -311,19 +392,31 @@ def _validate(graph: networkx.DiGraph):
             )
             raise ModelError(msg)
 
-    # Every equation should feed into some form, possibly through others
+    # Boundary conditions only make sense for variables that we solve for
     kinds = dict(graph.nodes(data="kind"))
-    forms = [node for node, kind in kinds.items() if kind == "form"]
-    used = set().union(*(networkx.ancestors(graph, form) for form in forms))
+    for node, component in graph.nodes(data="component"):
+        if kinds[node] == "boundary_condition" and kinds[component.output] != "state":
+            msg = (
+                f"Boundary condition `{node}` constrains `{component.output}`, "
+                f"which no form solves for!"
+            )
+            raise ModelError(msg)
+
+    # Every equation should feed into some form or BC, possibly through others
+    sinks = [
+        node for node, kind in kinds.items()
+        if kind in ("form", "boundary_condition")
+    ]
+    used = set().union(*(networkx.ancestors(graph, sink) for sink in sinks))
     unused = [
         node for node, kind in kinds.items()
         if kind == "equation" and node not in used
     ]
     if unused:
-        raise ModelError(f"Equations {unused} are not used by any form!")
+        raise ModelError(f"Equations {unused} are not used by any form or BC!")
 
 
-def _get_defaults(components: list[VariationalForm | Equation]) -> dict[str, Any]:
+def _get_defaults(components: list[Component]) -> dict[str, Any]:
     r"""Return the default values of inputs that have them"""
     # Outputs never have defaults, so this includes state and derived variables
     required = {
@@ -346,7 +439,8 @@ def _evaluation_schedule(graph: networkx.DiGraph) -> list[Equation]:
     r"""Return the equations in an order where each one only depends on the
     inputs, the state variables, and the outputs of earlier equations"""
     eqn_graph = graph.subgraph(
-        node for node, kind in graph.nodes(data="kind") if kind != "form"
+        node for node, kind in graph.nodes(data="kind")
+        if kind not in ("form", "boundary_condition")
     )
     try:
         cycle = networkx.find_cycle(eqn_graph)
@@ -373,13 +467,22 @@ def _close_matches(expected, given):
 
 class Model:
     r"""Generic class describing arbitrary physics models; consists of a
-    collection of forms and of equations for derived variables"""
-    def __init__(self, forms: list[VariationalForm], equations: list[Equation] = ()):
-        self.graph = build_model_graph(forms, equations)
+    collection of variational forms, equations for derived variables, and
+    boundary conditions"""
+    def __init__(
+        self,
+        forms: list[VariationalForm],
+        equations: list[Equation] = (),
+        boundary_conditions: list[BoundaryCondition] = (),
+    ):
+        self.graph = build_model_graph(forms, equations, boundary_conditions)
         _validate(self.graph)
         self.forms = list(forms)
         self.equations = _evaluation_schedule(self.graph)
-        self.defaults = _get_defaults(self.forms + self.equations)
+        self.boundary_conditions = list(boundary_conditions)
+        self.defaults = _get_defaults(
+            self.forms + self.equations + self.boundary_conditions
+        )
 
     def _variables(self, kind: str) -> list[str]:
         return [var for var, k in self.graph.nodes(data="kind") if k == kind]
@@ -420,13 +523,29 @@ class Model:
             msg = f"Possible misspellings of optional arguments: {', '.join(typos)}"
             raise ModelError(msg)
 
-    def form(self, **kwargs) -> firedrake.Form:
+    def _evaluate(self, kwargs) -> dict[str, Any]:
+        r"""Return the values of all variables, including defaults and the
+        derived variables"""
         self._check_arguments(kwargs)
 
         values = {**self.defaults, **kwargs}
         for eqn in self.equations:
             values[eqn.output] = eqn.evaluate(**values)
+        return values
+
+    def form(self, **kwargs) -> firedrake.Form:
+        r"""Return the sum of all the forms in the model"""
+        values = self._evaluate(kwargs)
         return sum(form.form(**values) for form in self.forms)
+
+    def bcs(self, **kwargs) -> list[firedrake.DirichletBC]:
+        r"""Return the Dirichlet boundary conditions, leaving out any that have
+        no boundary IDs"""
+        values = self._evaluate(kwargs)
+        return [
+            bc.bc(**values) for bc in self.boundary_conditions
+            if len(values[bc.boundary]) > 0
+        ]
 
     def submodel(self, fields: str | list[str]) -> Self:
         r"""Extract the smallest model contained in this one whose outputs
@@ -449,9 +568,16 @@ class Model:
         graph = self.graph.copy()
         graph.remove_nodes_from(removable)
 
-        # The forms and equations that are a part of the sub-model are the
-        # ancestors of the input fields in this pruned graph
-        ancestors = set().union(*[networkx.ancestors(graph, f) for f in sfields])
-        forms = [form for form in self.forms if form.name in ancestors]
+        # Any other fields are now inputs, so drop their boundary conditions
+        forms = [form for form in self.forms if form.name in graph]
+        states = {field for form in forms for field in form.outputs}
+        bcs = [bc for bc in self.boundary_conditions if bc.output in states]
+        graph.remove_nodes_from(
+            bc.name for bc in self.boundary_conditions if bc.output not in states
+        )
+
+        # The equations that are a part of the sub-model are the ancestors of
+        # its state variables in this pruned graph
+        ancestors = set().union(*[networkx.ancestors(graph, f) for f in states])
         eqns = [eqn for eqn in self.equations if eqn.name in ancestors]
-        return Model(forms=forms, equations=eqns)
+        return Model(forms=forms, equations=eqns, boundary_conditions=bcs)

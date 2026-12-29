@@ -9,6 +9,7 @@ from icepack.models import (
     equation,
     minimization_form,
     variational_form,
+    boundary_condition,
     rename,
     get_test_function,
     transport,
@@ -65,6 +66,113 @@ def test_mixed_diffusion_equation():
     relative_error = firedrake.norm(φ - exact) / firedrake.norm(exact)
     print(f"|φ - exact| / |exact|: {relative_error:.2f}")
     assert relative_error < 5e-2
+
+
+@boundary_condition(output="potential", boundary="boundary_ids")
+def potential_bc(*, potential_boundary):
+    return potential_boundary
+
+
+def test_boundary_conditions():
+    r"""Check that we can prescribe simple fixed-value (Dirichlet) boundary
+    conditions for a scalar problem"""
+    mesh = firedrake.UnitDiskMesh(3)
+    cg1 = firedrake.FiniteElement("CG", "triangle", 1)
+    Q = firedrake.FunctionSpace(mesh, cg1)
+    φ = firedrake.Function(Q)
+
+    k = Constant(1.0)
+    f = Constant(1.0)
+    kw = {"potential": φ, "conductivity": k, "sources": f}
+
+    F = diffusion.form(**kw)
+    bc = potential_bc.bc(
+        potential=φ, potential_boundary=Constant(0.0), boundary_ids=[1]
+    )
+    firedrake.solve(F == 0, φ, bcs=bc)
+
+    x = firedrake.SpatialCoordinate(mesh)
+    expr = (1 - inner(x, x)) / 4
+    relative_error = firedrake.norm(φ - expr) / firedrake.norm(expr)
+    print(f"Relative error: {relative_error:0.3f}")
+    assert relative_error < 0.5
+
+
+def test_model_boundary_conditions():
+    r"""Check that a model makes the right form and BCs from the same fields,
+    including when the boundary value comes from an equation"""
+    @equation(output="potential_boundary")
+    def boundary_value(*, position, slope):
+        return slope * position[0]
+
+    model = Model([diffusion], [boundary_value], [potential_bc])
+    assert model.derived == ["potential_boundary"]
+    assert "boundary_ids" in model.inputs
+
+    mesh = firedrake.UnitSquareMesh(4, 4)
+    Q = firedrake.FunctionSpace(mesh, "CG", 1)
+    φ = firedrake.Function(Q)
+    x = firedrake.SpatialCoordinate(mesh)
+    fields = {
+        "potential": φ,
+        "conductivity": Constant(1.0),
+        "sources": Constant(0.0),
+        "position": x,
+        "slope": Constant(2.0),
+        "boundary_ids": (1, 2),
+    }
+
+    F = model.form(**fields)
+    bcs = model.bcs(**fields)
+    firedrake.solve(F == 0, φ, bcs=bcs)
+    assert firedrake.norm(φ - 2 * x[0]) < 1e-8
+
+    fields["boundary_ids"] = ()
+    assert model.bcs(**fields) == []
+
+
+def test_mixed_model_boundary_conditions():
+    r"""Check that BCs get applied to the right component of a mixed space and
+    that boundary IDs are shared between forms and BCs"""
+    @boundary_condition(output="velocity", boundary="inflow_ids")
+    def velocity_bc(*, velocity_in):
+        return velocity_in
+
+    ice_shelf = IceShelf(variant="primal")
+    model = Model(ice_shelf.forms, boundary_conditions=[velocity_bc])
+
+    L = 20e3
+    mesh = firedrake.SquareMesh(2, 2, L, diagonal="crossed")
+    V = firedrake.VectorFunctionSpace(mesh, "CG", 2)
+    Q = firedrake.FunctionSpace(mesh, "CG", 1)
+    Z = V * Q
+    z = firedrake.Function(Z)
+    u, h = firedrake.split(z)
+    fields = {
+        "velocity": u,
+        "thickness": h,
+        "fluidity": Constant(100.0),
+        "sources": Constant(0.0),
+        "thickness_in": Constant(500.0),
+        "velocity_in": Constant((100.0, 0.0)),
+        "inflow_ids": (1,),
+    }
+    model.form(**fields)
+    bc, = model.bcs(**fields)
+    bc.apply(z)
+
+    u, h = z.subfunctions
+    error = u - fields["velocity_in"]
+    assert assemble(inner(error, error) * firedrake.ds(1)) < 1e-12
+    assert firedrake.norm(u) > 0
+    assert firedrake.norm(h) == 0
+
+    # The submodel has the velocity in an ordinary, not mixed, space
+    submodel = model.submodel("velocity")
+    v = firedrake.Function(V)
+    bc, = submodel.bcs(**{**fields, "velocity": v, "thickness": Constant(1.0)})
+    bc.apply(v)
+    assert firedrake.norm(u - v) < 1e-10
 
 
 def test_weighted_form():
@@ -192,6 +300,19 @@ def test_rename_equation():
     assert rate.output == "A"
     assert rate.inputs == ("T",)
     assert rate.evaluate(T=3) == 6
+
+
+def test_rename_boundary_condition():
+    names = {"potential": "φ", "potential_boundary": "φ_D", "boundary_ids": "ids"}
+    bc = rename(potential_bc, "φ_bc", **names)
+    assert bc.output == "φ"
+    assert bc.boundary == "ids"
+    assert bc.inputs == ("φ_D", "ids")
+
+    mesh = firedrake.UnitSquareMesh(2, 2)
+    φ = firedrake.Function(firedrake.FunctionSpace(mesh, "CG", 1))
+    bc.bc(φ=φ, φ_D=Constant(1.0), ids=[1]).apply(φ)
+    assert abs(assemble(φ * firedrake.ds(1)) - 1) < 1e-12
 
 
 def test_swap_and_rename_twice():

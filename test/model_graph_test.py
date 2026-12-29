@@ -1,5 +1,5 @@
 import pytest
-from icepack.models import Model, equation, variational_form
+from icepack.models import Model, boundary_condition, equation, variational_form
 from icepack.models.model import ModelError
 
 
@@ -211,3 +211,85 @@ def test_misspelled_optional_argument():
 
     # Unrelated extra arguments are still fine
     assert model.form(velocity=1.0, thickness=1.0, accumulation=1.0) == 9.81
+
+
+@boundary_condition(output="h", boundary="inflow_ids")
+def thickness_bc(*, h_in):
+    return h_in
+
+
+def test_boundary_condition_graph():
+    model = Model([mass], [velocity, surface], [thickness_bc])
+    assert model.outputs == ["h"]
+    assert set(model.inputs) == {"a", "b", "h_in", "inflow_ids"}
+    assert "`h_in`, `inflow_ids` → `h`" in thickness_bc._repr_markdown_()
+
+    # Forms need the BC inputs too, so you can't forget to apply the BCs
+    with pytest.raises(ModelError, match="No values supplied for"):
+        model.form(h=None, a=None, b=None)
+
+
+def test_boundary_condition_output_not_state():
+    @boundary_condition(output="u", boundary="inflow_ids")
+    def velocity_bc(*, u_in):
+        return u_in
+
+    # `u` is derived in the first model and an input in the second
+    for equations in ([velocity, surface], []):
+        with pytest.raises(ModelError, match="which no form solves for"):
+            Model([mass], equations, [velocity_bc])
+
+
+def test_boundary_condition_state_dependence_is_not_a_cycle():
+    @equation(output="h_in")
+    def inflow_thickness(*, h):
+        return h
+
+    model = Model([mass], [inflow_thickness], [thickness_bc])
+    assert model.derived == ["h_in"]
+
+
+def test_bad_boundary_name():
+    for boundary in ["x", "y"]:
+        with pytest.raises(ModelError, match="for both the boundary IDs and"):
+            @boundary_condition(output="x", boundary=boundary)
+            def f(*, y):
+                return y
+
+
+def test_submodel_boundary_conditions():
+    @variational_form(outputs=["u", "τ"])
+    def stress_balance(*, u, τ, h):
+        return None
+
+    @boundary_condition(output="u", boundary="inflow_ids")
+    def velocity_bc(*, u_in):
+        return u_in
+
+    @boundary_condition(output="τ", boundary="terminus_ids")
+    def stress_bc(*, τ_out):
+        return τ_out
+
+    @equation(output="τ_out")
+    def terminus_stress(*, h):
+        return h
+
+    @equation(output="h_in")
+    def inflow_thickness(*, flux_in):
+        return flux_in
+
+    bcs = [thickness_bc, velocity_bc, stress_bc]
+    equations = [terminus_stress, inflow_thickness]
+    model = Model([mass, stress_balance], equations, bcs)
+
+    # Keep the BCs for every field the submodel solves for, not just `u`, and
+    # drop the thickness BC along with the equation that feeds it
+    submodel = model.submodel("u")
+    assert set(submodel.outputs) == {"u", "τ"}
+    assert submodel.boundary_conditions == [velocity_bc, stress_bc]
+    assert submodel.equations == [terminus_stress]
+    assert set(submodel.inputs) == {"h", "u_in", "inflow_ids", "terminus_ids"}
+
+    submodel = model.submodel("h")
+    assert submodel.boundary_conditions == [thickness_bc]
+    assert submodel.equations == [inflow_thickness]

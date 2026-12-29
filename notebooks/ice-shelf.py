@@ -240,9 +240,22 @@ ice_shelf.gravity_power
 #
 # **The code below needs to get wrapped up nicely before we can release this.**
 
+# %% [markdown]
+# We also need to fix the ice velocity along the inflow boundary.
+# A boundary condition is a function that returns the boundary value, together with the name of the variable it applies to and a name for the IDs of the boundary segments.
+# The mass balance equation already has an input called `inflow_ids`, so by using the same name here we only have to specify the inflow boundary once.
+
 # %%
-forms = [ice_shelf.viscous_power, ice_shelf.gravity_power]
-model = icepack.models.Model(forms)
+from icepack.models import boundary_condition
+@boundary_condition(output="velocity", boundary="inflow_ids")
+def velocity_bc(*, velocity_in):
+    return velocity_in
+
+
+# %%
+forms = icepack.models.IceShelf(variant="primal").forms
+model = icepack.models.Model(forms, boundary_conditions=[velocity_bc])
+momentum_model = model.submodel("velocity")
 
 # %%
 T = firedrake.Constant(255.15)
@@ -252,15 +265,12 @@ u = u_initial.copy(deepcopy=True)
 h = h_initial.copy(deepcopy=True)
 
 fields = {"velocity": u, "thickness": h, "fluidity": A}
-F = model.form(**fields)
-
-# %%
-inflow_ids = [1]
-bc = firedrake.DirichletBC(V, u_initial, inflow_ids)
+inputs = {"velocity_in": u_initial, "inflow_ids": (1,)}
+F = momentum_model.form(**fields, **inputs)
+bcs = momentum_model.bcs(**fields, **inputs)
 
 # %%
 params = {
-    "bcs": bc,
     "form_compiler_parameters": {"quadrature_degree": 8},
     "solver_parameters": {
         "snes_type": "newtonls",
@@ -269,7 +279,7 @@ params = {
         "pc_factor_mat_solver_type": "mumps",
     },
 }
-firedrake.solve(F == 0, u, **params);
+firedrake.solve(F == 0, u, bcs=bcs, **params);
 
 # %%
 fig, axes = icepack.plot.subplots()
@@ -289,13 +299,14 @@ z.sub(1).assign(h);
 # %%
 u, h = firedrake.split(z)
 fields = {"velocity": u, "thickness": h, "fluidity": A}
-inputs = {"sources": Constant(0.0), "thickness_in": h_initial, "inflow_ids": (1,)}
-
-model = icepack.models.IceShelf(variant="primal")
+inputs = {
+    "sources": Constant(0.0),
+    "thickness_in": h_initial,
+    "velocity_in": u_initial,
+    "inflow_ids": (1,),
+}
 F = model.form(**fields, **inputs)
-
-# %%
-bc = firedrake.DirichletBC(Z.sub(0), u_initial, inflow_ids)
+bcs = model.bcs(**fields, **inputs)
 
 # %%
 method = irksome.BackwardEuler()
@@ -304,8 +315,7 @@ num_steps = 200
 timestep = final_time / num_steps
 t = Constant(0.0)
 dt = Constant(timestep)
-params["bcs"] = bc
-solver = irksome.TimeStepper(F, method, t, dt, z, **params)
+solver = irksome.TimeStepper(F, method, t, dt, z, bcs=bcs, **params)
 
 # %%
 zs = [z.copy(deepcopy=True)]
