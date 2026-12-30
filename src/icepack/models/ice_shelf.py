@@ -13,8 +13,8 @@
 import firedrake
 from firedrake import inner, sym, grad, div, tr, dx, ds
 import ufl
-from .model import minimization_form, Model, rename
-from . import legacy, transport
+from .model import minimization_form, Model
+from . import legacy
 from icepack import constants
 
 
@@ -119,12 +119,9 @@ def IceShelf(**kwargs):
     if (variant := kwargs.get("variant", "legacy")) == "legacy":
         return legacy.ice_shelf.IceShelf(**kwargs)
 
-    names = {"field": "thickness", "field_in": "thickness_in"}
-    mass_balance = rename(transport.transport_form, "mass_balance", **names)
-
     if variant == "primal":
-        return Model([viscous_power, gravity_power, mass_balance])
+        return Model([viscous_power, gravity_power])
     if variant == "dual":
-        return Model([viscous_power_dual, -gravity_power, mass_balance])
+        return Model([viscous_power_dual, -gravity_power])
 
     raise ValueError("`variant` must be `primal`, `dual`, or `legacy`!")

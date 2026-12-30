@@ -133,9 +133,18 @@ def test_model_boundary_conditions():
 
 def test_model_extension():
     base_model = Model([diffusion])
-    model = base_model.extend(potential_bc)
+    model = base_model + potential_bc
     assert not ("boundary_ids" in base_model.inputs)
     assert "boundary_ids" in model.inputs
+
+    @equation(output="potential_boundary")
+    def boundary_potential_eqn(*, val):
+        return 2 * val
+
+    model = base_model + [potential_bc, boundary_potential_eqn]
+    assert "potential_boundary" in model.derived
+    assert not "potential_boundary" in model.inputs
+    assert "val" in model.inputs
 
 
 def test_mixed_model_boundary_conditions():
@@ -173,13 +182,6 @@ def test_mixed_model_boundary_conditions():
     assert assemble(inner(error, error) * firedrake.ds(1)) < 1e-12
     assert firedrake.norm(u) > 0
     assert firedrake.norm(h) == 0
-
-    # The submodel has the velocity in an ordinary, not mixed, space
-    submodel = model.submodel("velocity")
-    v = firedrake.Function(V)
-    bc, = submodel.bcs(**{**fields, "velocity": v, "thickness": Constant(1.0)})
-    bc.apply(v)
-    assert firedrake.norm(u - v) < 1e-10
 
 
 def test_weighted_form():
@@ -378,38 +380,3 @@ def test_composite_rheology():
     error = firedrake.norm(z.subfunctions[1] - exact) / firedrake.norm(exact)
     print(f"|φ - exact| / |exact|: {error:.3f}")
     assert error < 5e-2
-
-
-def test_submodel():
-    model = IceShelf(variant="primal")
-    submodel = model.submodel("velocity")
-
-    assert submodel.outputs == ["velocity"]
-    inputs = ["thickness", "fluidity"]
-    constants = ["flow_law_exponent", "gravity", "ice_density", "water_density"]
-    assert set(submodel.inputs) == set(inputs + constants)
-
-    model = IceShelf(variant="dual")
-    submodel = model.submodel(["membrane_stress", "velocity"])
-    assert submodel.outputs == ["membrane_stress", "velocity"]
-    assert set(submodel.inputs) == set(inputs + constants)
-
-
-def test_submodel_with_equation():
-    @equation(output="sources")
-    def smb_eqn(*, surface, ela, lapse_rate):
-        return lapse_rate * (surface - ela)
-
-    @equation(output="surface")
-    def surface_eqn(*, thickness, ice_density, water_density):
-        h, ρ_I, ρ_W = thickness, ice_density, water_density
-        return (1 - ρ_I / ρ_W) * h
-
-    ice_shelf = IceShelf(variant="primal")
-    model = Model(ice_shelf.forms, [smb_eqn, surface_eqn])
-
-    submodel = model.submodel("velocity")
-    assert submodel.outputs == ["velocity"]
-    inputs = ["thickness", "fluidity"]
-    constants = ["flow_law_exponent", "gravity", "ice_density", "water_density"]
-    assert set(submodel.inputs) == set(inputs + constants)

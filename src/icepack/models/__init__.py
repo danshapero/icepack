@@ -16,12 +16,14 @@ from .hybrid import HybridModel
 from .damage_transport import DamageTransport
 from .heat_transport import HeatTransport3D
 from .shallow_ice import ShallowIce
+from .transport import MassBalance
 from .model import (
     get_test_function, equation, minimization_form, variational_form,
     boundary_condition, rename, Model,
 )
 
 __all__ = [
+    "MassBalance",
     "IceShelf",
     "IceStream",
     "HybridModel",

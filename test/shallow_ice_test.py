@@ -8,7 +8,7 @@ from firedrake import (
 )
 import ufl
 import icepack
-from icepack.models import ShallowIce
+from icepack.models import ShallowIce, MassBalance
 
 
 def test_dome_problem():
@@ -37,7 +37,7 @@ def test_dome_problem():
     constants = {"fluidity": A}
     inputs = {"bed": b, "sources": 0.0}
     fields = {"thickness": h}
-    model = ShallowIce(variant="thickness")
+    model = ShallowIce(variant="thickness") + MassBalance()
     F = model.form(**fields, **inputs, **constants)
 
     lower, upper = firedrake.Function(Q), firedrake.Function(Q)

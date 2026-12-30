@@ -14,7 +14,7 @@ import firedrake
 from firedrake import max_value, min_value, inner, grad, dx, ds, dS, jump
 import ufl
 from irksome import Dt
-from .model import variational_form, get_test_function
+from .model import variational_form, get_test_function, rename, Model
 
 
 _transport_description = r"""
@@ -59,3 +59,12 @@ def transport_form(*, field, velocity, sources, field_in=0, inflow_ids=()):
     F_outflow = φ * u_ν * ψ * ds
 
     return F_cells + F_facets + F_inflow + F_outflow
+
+
+def MassBalance(**kwargs):
+    # TODO: multiple variants for e.g. a CG or DG thickness, an H(div) or
+    # a fully DG velocity, etc.
+    # TODO: rename `sources`?
+    names = {"field": "thickness", "field_in": "thickness_in"}
+    mass_balance = rename(transport_form, "mass_balance", **names)
+    return Model([mass_balance])

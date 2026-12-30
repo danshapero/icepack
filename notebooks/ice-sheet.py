@@ -53,6 +53,7 @@ import irksome
 import icepack
 import icepack.plot
 import matplotlib.pyplot as plt
+import networkx
 from matplotlib.animation import FuncAnimation
 from IPython.display import HTML
 
@@ -218,12 +219,20 @@ axes.set_title("Initial Ice Thickness Contours \n overlain on Bed Surface");
 # ### Modeling
 #
 # To actually start solving things, we need to make two objects.
-# First, the class `ShallowIce` represents what physics problem we plan to solve.
-# Here we're specifying that we want the variant of the model that solves only for the ice thickness.
+# First, we need to specify what physics problem to solve.
+# The model that we want combines the shallow ice approximation, a simplification of the full momentum balance, with the mass balance equation.
+# Here we're specifying that we want the variant of the shallow ice approximation that solves only for the ice thickness.
 # There are other variants of the model which we'll explore in later demos.
 
 # %%
-model = icepack.models.ShallowIce(variant="thickness")
+shallow_ice = icepack.models.ShallowIce(variant="thickness")
+mass_balance = icepack.models.MassBalance()
+
+# %% [markdown]
+# The full model is the sum of its parts.
+
+# %%
+model = shallow_ice + mass_balance
 
 # %% [markdown]
 # A model is made up of a set of variational forms, which are the differential equations we wish to solve, and equations, which parameterize one or more of the inputs to those forms.
@@ -254,7 +263,8 @@ model.forms[0]
 # A model's graph shows you what the inputs and outputs are, but it also shows you derived or intermediate fields.
 
 # %%
-model.graph
+fig, ax = plt.subplots()
+networkx.draw_networkx(model.graph, ax=ax);
 
 # %% [markdown]
 # We want to keep the initial thickness around so that we can compare the final thickness to it.

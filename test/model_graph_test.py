@@ -82,20 +82,6 @@ def test_cycle():
         Model([mass], [f, g])
 
 
-def test_unused_equations():
-    @equation(output="c")
-    def f(*, b):
-        return None
-
-    @equation(output="d")
-    def g(*, c):
-        return None
-
-    # `f` only feeds into `g`, which no form uses, so both are unused
-    with pytest.raises(ModelError, match=r"\['f', 'g'\] are not used"):
-        Model([mass], [velocity, surface, f, g])
-
-
 def test_bad_signatures():
     with pytest.raises(ModelError, match="keyword-only"):
         @equation(output="x")
@@ -255,41 +241,3 @@ def test_bad_boundary_name():
             @boundary_condition(output="x", boundary=boundary)
             def f(*, y):
                 return y
-
-
-def test_submodel_boundary_conditions():
-    @variational_form(outputs=["u", "τ"])
-    def stress_balance(*, u, τ, h):
-        return None
-
-    @boundary_condition(output="u", boundary="inflow_ids")
-    def velocity_bc(*, u_in):
-        return u_in
-
-    @boundary_condition(output="τ", boundary="terminus_ids")
-    def stress_bc(*, τ_out):
-        return τ_out
-
-    @equation(output="τ_out")
-    def terminus_stress(*, h):
-        return h
-
-    @equation(output="h_in")
-    def inflow_thickness(*, flux_in):
-        return flux_in
-
-    bcs = [thickness_bc, velocity_bc, stress_bc]
-    equations = [terminus_stress, inflow_thickness]
-    model = Model([mass, stress_balance], equations, bcs)
-
-    # Keep the BCs for every field the submodel solves for, not just `u`, and
-    # drop the thickness BC along with the equation that feeds it
-    submodel = model.submodel("u")
-    assert set(submodel.outputs) == {"u", "τ"}
-    assert submodel.boundary_conditions == [velocity_bc, stress_bc]
-    assert submodel.equations == [terminus_stress]
-    assert set(submodel.inputs) == {"h", "u_in", "inflow_ids", "terminus_ids"}
-
-    submodel = model.submodel("h")
-    assert submodel.boundary_conditions == [thickness_bc]
-    assert submodel.equations == [inflow_thickness]

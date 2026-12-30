@@ -13,8 +13,8 @@
 import firedrake
 from firedrake import inner, grad, dx
 from icepack import constants
-from .model import equation, Model, rename
-from . import legacy, transport
+from .model import equation, Model
+from . import legacy
 
 
 _sia_description = r"""
@@ -66,10 +66,7 @@ def ShallowIce(**kwargs):
     if (variant := kwargs.get("variant", "legacy")) == "legacy":
         return legacy.shallow_ice.ShallowIce(**kwargs)
 
-    names = {"field": "thickness", "field_in": "thickness_in"}
-    mass_balance = rename(transport.transport_form, "mass_balance", **names)
-
     if variant == "thickness":
-        return Model([mass_balance], [shallow_ice_velocity, surface_equation])
+        return Model([], [shallow_ice_velocity, surface_equation])
 
     raise ValueError("`variant` must be either `legacy` or `thickness`!")

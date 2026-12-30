@@ -39,7 +39,6 @@ import firedrake
 from firedrake import Constant, as_vector, inner, dx, ds
 import irksome
 import icepack, icepack.plot
-from icepack.models import ice_shelf
 import numpy as np
 from numpy import pi as π
 import tqdm.auto as tqdm
@@ -228,10 +227,13 @@ fig.colorbar(streamlines, orientation="horizontal");
 # The ice shelf model has a more involved momentum balance equation.
 
 # %%
-ice_shelf.viscous_power
+momentum_balance = icepack.models.IceShelf(variant="primal")
 
 # %%
-ice_shelf.gravity_power
+momentum_balance.forms[0]
+
+# %%
+momentum_balance.forms[1]
 
 # %% [markdown]
 # An additional challenge is that we'll want a consistent starting velocity.
@@ -253,8 +255,7 @@ def velocity_bc(*, velocity_in):
 
 
 # %%
-model = icepack.models.IceShelf(variant="primal").extend(velocity_bc)
-momentum_model = model.submodel("velocity")
+momentum_balance += velocity_bc
 
 # %%
 T = firedrake.Constant(255.15)
@@ -265,8 +266,8 @@ h = h_initial.copy(deepcopy=True)
 
 fields = {"velocity": u, "thickness": h, "fluidity": A}
 inputs = {"velocity_in": u_initial, "inflow_ids": (1,)}
-F = momentum_model.form(**fields, **inputs)
-bcs = momentum_model.bcs(**fields, **inputs)
+F = momentum_balance.form(**fields, **inputs)
+bcs = momentum_balance.bcs(**fields, **inputs)
 
 # %%
 params = {
@@ -288,6 +289,13 @@ fig.colorbar(streamlines, orientation="horizontal");
 
 # %% [markdown]
 # To project the state of the ice shelf forward in time, we'll solve the combined mass and momentum balance equations.
+# We create the combined mass and momentum balance models by summing them together:
+
+# %%
+model = momentum_balance + icepack.models.MassBalance()
+
+# %% [markdown]
+# Next we need to create a *mixed* function space containing both the velocity and the thickness.
 
 # %%
 Z = V * Q

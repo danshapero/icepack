@@ -404,19 +404,6 @@ def _validate(graph: networkx.DiGraph):
             )
             raise ModelError(msg)
 
-    # Every equation should feed into some form or BC, possibly through others
-    sinks = [
-        node for node, kind in kinds.items()
-        if kind in ("form", "boundary_condition")
-    ]
-    used = set().union(*(networkx.ancestors(graph, sink) for sink in sinks))
-    unused = [
-        node for node, kind in kinds.items()
-        if kind == "equation" and node not in used
-    ]
-    if unused:
-        raise ModelError(f"Equations {unused} are not used by any form or BC!")
-
 
 def _get_defaults(components: list[Component]) -> dict[str, Any]:
     r"""Return the default values of inputs that have them"""
@@ -549,53 +536,23 @@ class Model:
             if len(values[bc.boundary]) > 0
         ]
 
-    def submodel(self, fields: str | list[str]) -> Self:
-        r"""Extract the smallest model contained in this one whose outputs
-        include the field(s) supplied
-
-        This routine is used to initialize the system in a consistent starting
-        state, for example by solving the momentum balance equation on its own
-        from a blunt initial guess for the velocity.
-        """
-        sfields = {fields} if isinstance(fields, str) else set(fields)
-        if not sfields.issubset(self.outputs):
-            raise ModelError(f"{sfields} are not a subset of {self.outputs}!")
-
-        # Make a graph obtained by removing any form that doesn't output a
-        # field in the input list
-        removable = [
-            var for var, kind in self.graph.nodes(data="kind")
-            if kind == "form" and sfields.isdisjoint(self.graph.successors(var))
-        ]
-        graph = self.graph.copy()
-        graph.remove_nodes_from(removable)
-
-        # Any other fields are now inputs, so drop their boundary conditions
-        forms = [form for form in self.forms if form.name in graph]
-        states = {field for form in forms for field in form.outputs}
-        bcs = [bc for bc in self.boundary_conditions if bc.output in states]
-        graph.remove_nodes_from(
-            bc.name for bc in self.boundary_conditions if bc.output not in states
-        )
-
-        # The equations that are a part of the sub-model are the ancestors of
-        # its state variables in this pruned graph
-        ancestors = set().union(*[networkx.ancestors(graph, f) for f in states])
-        eqns = [eqn for eqn in self.equations if eqn.name in ancestors]
-        return Model(forms=forms, equations=eqns, boundary_conditions=bcs)
-
-    def extend(self, *components: Component) -> Self:
+    def __add__(self, arg: Component | Iterable[Component] | Self) -> Self:
         r"""Return a new model with additional forms, equations, or boundary
         conditions"""
-        if not all([isinstance(c, Component) for c in components]):
-            raise ModelError(
-                "All components must be either forms, equations, or BCs!"
-            )
-        new_forms = [c for c in components if isinstance(c, VariationalForm)]
-        new_eqns = [c for c in components if isinstance(c, Equation)]
-        new_bcs = [c for c in components if isinstance(c, BoundaryCondition)]
-        return Model(
-            forms=self.forms + new_forms,
-            equations=self.equations + new_eqns,
-            boundary_conditions=self.boundary_conditions + new_bcs,
-        )
+        if isinstance(arg, Model):
+            components = {
+                "form": arg.forms,
+                "equation": arg.equations,
+                "boundary_condition": arg.boundary_conditions,
+            }
+        elif isinstance(arg, Component):
+            components = {_kind(arg): [arg]}
+        else:
+            components = {"form": [], "equation": [], "boundary_condition": []}
+            for c in arg:
+                components[_kind(c)].append(c)
+
+        forms = self.forms + components.get("form", [])
+        eqns = self.equations + components.get("equation", [])
+        bcs = self.boundary_conditions + components.get("boundary_condition", [])
+        return Model(forms=forms, equations=eqns, boundary_conditions=bcs)

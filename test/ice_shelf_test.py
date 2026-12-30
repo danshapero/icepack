@@ -3,7 +3,6 @@ import numpy as np
 import firedrake
 from firedrake import Constant, as_vector
 import icepack
-from icepack.models import ice_shelf, Model
 from icepack.constants import (
     ice_density as ρ_I,
     water_density as ρ_W,
@@ -78,7 +77,6 @@ def linear_ice_shelf_test_case(variant, degree, nx, lx):
         u = firedrake.Function(V)
         u.interpolate(as_vector((u_initial_expr,)))
         fields.update({"velocity": u})
-        forms = [ice_shelf.viscous_power, ice_shelf.gravity_power]
         z = u
         spc = V
     elif variant == "dual":
@@ -88,10 +86,9 @@ def linear_ice_shelf_test_case(variant, degree, nx, lx):
         z.sub(1).interpolate(as_vector((u_initial_expr,)))
         M, u = firedrake.split(z)
         fields.update({"velocity": u, "membrane_stress": M})
-        forms = [ice_shelf.viscous_power_dual, -ice_shelf.gravity_power]
         spc = Z.sub(1)
 
-    model = Model(forms)
+    model = icepack.models.IceShelf(variant=variant)
     F = model.form(**fields, **constants)
     bc = firedrake.DirichletBC(spc, Constant((u_in,)), [1])
     params = {"solver_parameters": {"snes_monitor": ":shallow-shelf-test.log"}}
