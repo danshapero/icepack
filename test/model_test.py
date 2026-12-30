@@ -131,6 +131,13 @@ def test_model_boundary_conditions():
     assert model.bcs(**fields) == []
 
 
+def test_model_extension():
+    base_model = Model([diffusion])
+    model = base_model.extend(potential_bc)
+    assert not ("boundary_ids" in base_model.inputs)
+    assert "boundary_ids" in model.inputs
+
+
 def test_mixed_model_boundary_conditions():
     r"""Check that BCs get applied to the right component of a mixed space and
     that boundary IDs are shared between forms and BCs"""

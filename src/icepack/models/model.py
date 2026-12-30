@@ -234,13 +234,13 @@ class BoundaryCondition:
             index = firedrake.split(z).index(q)
             fn_space = Z.sub(index)
         else:
-            msg = (
+            raise ModelError(
                 f"Expected a `Function` or a component of a split `Function`, "
                 f"received a {type(q)}"
             )
-            raise ModelError(msg)
 
-        return firedrake.DirichletBC(fn_space, expr, list(kwargs[self.boundary]))
+        indices = list(kwargs[self.boundary])
+        return firedrake.DirichletBC(fn_space, expr, indices)
 
 
 def boundary_condition(*, output, boundary, name="", description=""):
@@ -284,7 +284,9 @@ def _kind(component: Component) -> str:
         return "equation"
     if isinstance(component, BoundaryCondition):
         return "boundary_condition"
-    return "form"
+    if isinstance(component, VariationalForm):
+        return "form"
+    raise ModelError(f"Unknown kind for `{type(component)}`!")
 
 
 def rename(component: Component, name: str, /, **variables: str):
@@ -581,3 +583,19 @@ class Model:
         ancestors = set().union(*[networkx.ancestors(graph, f) for f in states])
         eqns = [eqn for eqn in self.equations if eqn.name in ancestors]
         return Model(forms=forms, equations=eqns, boundary_conditions=bcs)
+
+    def extend(self, *components: Component) -> Self:
+        r"""Return a new model with additional forms, equations, or boundary
+        conditions"""
+        if not all([isinstance(c, Component) for c in components]):
+            raise ModelError(
+                "All components must be either forms, equations, or BCs!"
+            )
+        new_forms = [c for c in components if isinstance(c, VariationalForm)]
+        new_eqns = [c for c in components if isinstance(c, Equation)]
+        new_bcs = [c for c in components if isinstance(c, BoundaryCondition)]
+        return Model(
+            forms=self.forms + new_forms,
+            equations=self.equations + new_eqns,
+            boundary_conditions=self.boundary_conditions + new_bcs,
+        )

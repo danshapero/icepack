@@ -253,8 +253,7 @@ def velocity_bc(*, velocity_in):
 
 
 # %%
-forms = icepack.models.IceShelf(variant="primal").forms
-model = icepack.models.Model(forms, boundary_conditions=[velocity_bc])
+model = icepack.models.IceShelf(variant="primal").extend(velocity_bc)
 momentum_model = model.submodel("velocity")
 
 # %%
