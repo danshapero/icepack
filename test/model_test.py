@@ -14,6 +14,7 @@ from icepack.models import (
     get_test_function,
     transport,
     IceShelf,
+    MassBalance,
 )
 from icepack.models.model import MinimizationForm, ModelError
 
@@ -154,9 +155,6 @@ def test_mixed_model_boundary_conditions():
     def velocity_bc(*, velocity_in):
         return velocity_in
 
-    ice_shelf = IceShelf(variant="primal")
-    model = Model(ice_shelf.forms, boundary_conditions=[velocity_bc])
-
     L = 20e3
     mesh = firedrake.SquareMesh(2, 2, L, diagonal="crossed")
     V = firedrake.VectorFunctionSpace(mesh, "CG", 2)
@@ -173,6 +171,7 @@ def test_mixed_model_boundary_conditions():
         "velocity_in": Constant((100.0, 0.0)),
         "inflow_ids": (1,),
     }
+    model = IceShelf(variant="primal") + velocity_bc + MassBalance()
     model.form(**fields)
     bc, = model.bcs(**fields)
     bc.apply(z)
