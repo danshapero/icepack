@@ -130,8 +130,7 @@ def _refresh_stages_on_advance(stepper):
 
 def Solver(
     model: Model,
-    outputs: dict,
-    inputs: dict,
+    fields: dict,
     timestep: float | firedrake.Constant | None = None,
     problem_parameters: dict | None = None,
     solver_parameters: dict | None = None,
@@ -154,12 +153,9 @@ def Solver(
     Parameters
     ----------
     model : Model
-    outputs : dict
-        The variables to solve for. Any that the model doesn't solve for are
-        treated as inputs, so you can use the same dictionary with a model and
-        with parts of that model.
-    inputs : dict
-        All the other variables, including IDs of boundary segments
+    fields : dict
+        All the outputs and inputs of the model by name, including IDs of
+        boundary segments
     timestep : float or firedrake.Constant
         Required for a time-dependent model. This, `method`, and `time` are an
         error for a static model.
@@ -179,9 +175,8 @@ def Solver(
         step; Irksome doesn't do this for you.
     """
     if not model.outputs:
-        raise ModelError("Model has no forms, so there is nothing to solve for!")
+        raise ModelError("Model has no forms; there is nothing to solve for!")
 
-    fields = {**inputs, **outputs}
     form = model.form(**fields)
     bcs = model.bcs(**fields)
     state, active = _extract_state({key: fields[key] for key in model.outputs})

@@ -63,7 +63,7 @@ def test_steady():
     }
 
     model = Model([diffusion], [], [potential_bc])
-    solver = icepack.Solver(model, outputs, inputs)
+    solver = icepack.Solver(model, outputs | inputs)
     assert isinstance(solver, firedrake.NonlinearVariationalSolver)
     solver.solve()
     assert relative_error(φ, 1 + x * (1 - x)) < 1e-8
@@ -89,7 +89,7 @@ def test_time_dependent():
 
     model = Model([storage, diffusion], [], [potential_bc])
     dt = Constant(0.25)
-    solver = icepack.Solver(model, outputs, inputs, timestep=dt, time=t)
+    solver = icepack.Solver(model, outputs | inputs, timestep=dt, time=t)
     for timestep in (0.25, 0.25, 0.5):
         dt.assign(timestep)
         solver.advance()
@@ -173,7 +173,7 @@ def test_partial_steady(variant, thickness_in_outputs):
 
     model = IceShelf(variant=variant) + velocity_bc
     kw = {"solver_parameters": {**direct, **tight}}
-    solver = icepack.Solver(model, outputs, inputs, **kw)
+    solver = icepack.Solver(model, outputs | inputs, **kw)
     assert isinstance(solver, firedrake.NonlinearVariationalSolver)
     solver.solve()
     assert relative_error(u_initial, u_exact) > 1e-3
@@ -189,9 +189,9 @@ def test_steady_vector():
     V = firedrake.VectorFunctionSpace(h.function_space().mesh(), "CG", 1)
     u = firedrake.Function(V).interpolate(u_initial)
     model = IceShelf(variant="primal") + velocity_bc
-    outputs = {"velocity": u}
+    fields = {"velocity": u, "thickness": h} | inputs
     kw = {"solver_parameters": {**direct, **tight}}
-    solver = icepack.Solver(model, outputs, inputs | {"thickness": h}, **kw)
+    solver = icepack.Solver(model, fields, **kw)
     solver.solve()
     assert relative_error(u, u_exact) < 1e-10
 
@@ -211,7 +211,7 @@ def test_partial_linear_solvers(parameters):
     u_exact = momentum_only_velocity("primal", z, outputs, inputs)
     model = IceShelf(variant="primal") + velocity_bc
     params = {**parameters, **tight, "snes_rtol": 1e-8}
-    solver = icepack.Solver(model, outputs, inputs, solver_parameters=params)
+    solver = icepack.Solver(model, outputs | inputs, solver_parameters=params)
     solver.solve()
     assert relative_error(z.sub(1), u_exact) < 1e-6
 
@@ -247,10 +247,9 @@ def test_partial_time_dependent(method, problem_parameters):
         "solver_parameters": {**direct, **tight},
     }
     model = MassBalance()
-    solver = icepack.Solver(model, outputs, inputs, **kw)
-    reference = icepack.Solver(
-        model, {"thickness": H}, {**inputs, "velocity": U}, **kw
-    )
+    solver = icepack.Solver(model, outputs | inputs, **kw)
+    fields = {"thickness": H, "velocity": U, **inputs}
+    reference = icepack.Solver(model, fields, **kw)
 
     x, y = firedrake.SpatialCoordinate(mesh)
     for speed in (100.0, 400.0, 50.0):
@@ -289,7 +288,7 @@ def test_partial_bounds():
             "problem_parameters": {"stage_type": "value", "bounds": bounds},
             "solver_parameters": {**direct, **tols, "snes_type": snes_type},
         }
-        return icepack.Solver(model, outputs, inputs, timestep=0.1, **kw)
+        return icepack.Solver(model, outputs | inputs, timestep=0.1, **kw)
 
     lower = firedrake.Function(V * Q)
     lower.sub(0).assign(-np.inf)
@@ -319,8 +318,8 @@ def test_coupled_after_partial():
     momentum_balance = IceShelf(variant="primal") + velocity_bc
     model = momentum_balance + MassBalance()
     kw = {"solver_parameters": {**direct, **tight}}
-    initial_solver = icepack.Solver(momentum_balance, outputs, inputs, **kw)
-    solver = icepack.Solver(model, outputs, inputs, timestep=2.0, **kw)
+    initial_solver = icepack.Solver(momentum_balance, outputs | inputs, **kw)
+    solver = icepack.Solver(model, outputs | inputs, timestep=2.0, **kw)
     initial_solver.solve()
 
     z_exact = z.copy(deepcopy=True)
@@ -347,20 +346,19 @@ def test_errors():
     model = IceShelf(variant="dual") + velocity_bc
 
     with pytest.raises(ModelError, match="nothing to solve"):
-        icepack.Solver(Model([]), outputs, inputs)
+        icepack.Solver(Model([]), outputs | inputs)
 
     with pytest.raises(ModelError, match="No values supplied"):
-        icepack.Solver(model, {"velocity": outputs["velocity"]}, inputs)
+        icepack.Solver(model, {"velocity": outputs["velocity"]} | inputs)
 
     other = firedrake.split(z.copy(deepcopy=True))[2]
     with pytest.raises(ModelError, match="one function"):
-        icepack.Solver(model, {**outputs, "membrane_stress": other}, inputs)
+        icepack.Solver(model, {**outputs, "membrane_stress": other} | inputs)
 
     with pytest.raises(ModelError, match="stage type"):
         icepack.Solver(
             MassBalance(),
-            outputs,
-            inputs,
+            outputs | inputs,
             timestep=Constant(1.0),
             problem_parameters={"stage_type": "imex"},
         )
@@ -377,7 +375,7 @@ def test_time_arguments():
         {"method": irksome.BackwardEuler()},
     ):
         with pytest.raises(ModelError, match="no time derivatives"):
-            icepack.Solver(momentum_balance, outputs, inputs, **kw)
+            icepack.Solver(momentum_balance, outputs | inputs, **kw)
 
     with pytest.raises(ModelError, match="needs a `timestep`"):
-        icepack.Solver(MassBalance(), outputs, inputs)
+        icepack.Solver(MassBalance(), outputs | inputs)

@@ -239,8 +239,6 @@ momentum_balance.forms[1]
 # An additional challenge is that we'll want a consistent starting velocity.
 # We made up some initial guess for the starting ice velocity, but we'd like the velocity that we start our simulation from to be a solution of the momentum balance problem.
 # So we'll first start with an initial solve just for the ice velocity.
-#
-# **The code below needs to get wrapped up nicely before we can release this.**
 
 # %% [markdown]
 # We also need to fix the ice velocity along the inflow boundary.
@@ -283,27 +281,30 @@ Z = V * Q
 # %%
 z = firedrake.Function(Z)
 z.sub(0).assign(u_initial)
-z.sub(1).assign(h_initial)
+z.sub(1).assign(h_initial);
 
 # %% [markdown]
 # Next, we need to prepare all of the arguments that we'll pass, along with the model, to set up a solver.
-# Here we store all the output variables in one dictionary called `fields` and all the inputs in another dictionary called `inputs`.
+# Here we store all the state and input variables in one dictionary called `fields`.
 # You can always visualize the model graph to check if you're not sure that you got every required input and output variable.
 # The solver will throw an error if you forgot one.
 #
-# An import part to remember here is that when we pull apart $z$ in order to make the `fields` dictionary, we need to use the Function `firedrake.split`.
-# This procedure splits up a function in a composite space like $Z$ into its constituent parts but what it gives you is a symbolic handle for each component that you can manipulate algebraically.
+# An import part to remember here is that when we pull apart `z` in order to make the `fields` dictionary, we need to use the Function `firedrake.split`.
+# This procedure splits up a function in a composite space into its constituent parts but what it gives you is a symbolic handle for each component that you can manipulate algebraically.
 # Those symbolic handles are going to get passed into the model we created above.
 
 # %%
 u, h = firedrake.split(z)
-fields = {"velocity": u, "thickness": h}
+outputs = {"velocity": u, "thickness": h}
 inputs = {"fluidity": A, "velocity_in": u_initial, "inflow_ids": (1,)}
+fields = dict(**outputs, **inputs)
 
 # %% [markdown]
 # Now we'll set up the solver.
 # Here I've defined a dictionary of solver parameters to choose a good algorithm.
 # The `Solver` function takes in the model, a dictionary of state variables, a dictionary of inputs, and any extra parameters describing the solution algorithm.
+#
+# **The quadrature degree setting and the solver parameters below need to get wrapped up nicely before we can release this.**
 
 # %%
 params = {
@@ -315,7 +316,7 @@ params = {
         "pc_factor_mat_solver_type": "mumps",
     },
 }
-solver = icepack.Solver(momentum_balance, fields, inputs, **params)
+solver = icepack.Solver(momentum_balance, fields, **params)
 
 # %% [markdown]
 # Finally we'll call the `.solve` method.
@@ -347,7 +348,7 @@ model = momentum_balance + icepack.models.MassBalance()
 # The addition of the mass balance model means that we need to provide two additional inputs: the mass sources and sinks and the inflow thickness.
 
 # %%
-inputs |= {"sources": Constant(0.0), "thickness_in": h_initial}
+fields |= {"sources": Constant(0.0), "thickness_in": h_initial}
 
 # %% [markdown]
 # The problem that we want to solve now is time-dependent.
@@ -361,7 +362,7 @@ num_steps = 200
 timestep = final_time / num_steps
 method = irksome.BackwardEuler()
 solver = icepack.Solver(
-    model, fields, inputs, timestep=timestep, method=method, **params
+    model, fields, timestep=timestep, method=method, **params
 )
 
 # %% [markdown]

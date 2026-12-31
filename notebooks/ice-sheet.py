@@ -293,12 +293,11 @@ fig.colorbar(colors);
 
 # %% [markdown]
 # Then we'll pack the thickness, the bed topography, and the accumulation rate into a dictionary of all the fields that we need.
-# Finally the model will create the variational form.
 
 # %%
 T = Constant(254.15)
-fields = {"thickness": h}
-inputs = {"bed": b, "sources": a, "fluidity": icepack.rate_factor(T)}
+A = icepack.rate_factor(T)
+fields = {"thickness": h, "bed": b, "sources": a, "fluidity": A}
 
 # %% [markdown]
 # **The cell below needs to get wrapped up nicely before we can release this.**
@@ -325,8 +324,10 @@ params = {
 
 # %% [markdown]
 # Next, we create a solver which will advance the thickness forward in time for us.
-# Here we use the software package Irksome, which implemented implicit Runge-Kutta methods on top of Firedrake.
-# An Irksome timestepper needs a few pieces of data: the variational form; what method you intend to use; a variable for the total elapsed time of the simulation; the timestep; the field to be solved for; and any parameters that specify how we should solve the nonlinear system of equations.
+# Here we use the software package Irksome, which builds implicit Runge-Kutta methods on top of Firedrake.
+# The function `Solver` wraps up the creation of an Irksome timestepper for us.
+# It needs the model, fields, timestep, and timestepping scheme.
+# Here we're using the backward Euler method.
 
 # %%
 method = irksome.BackwardEuler()
@@ -335,7 +336,7 @@ num_steps = 500
 timestep = final_time / num_steps
 
 solver = icepack.Solver(
-    model, fields, inputs, timestep=timestep, method=method, **params
+    model, fields, timestep=timestep, method=method, **params
 )
 
 # %% [markdown]
