@@ -257,21 +257,57 @@ def velocity_bc(*, velocity_in):
 # %%
 momentum_balance += velocity_bc
 
+# %% [markdown]
+# The momentum balance and boundary condition is the first major part of the problem that we wish to solve.
+# We also have to supply material constants.
+# Here we set the fluidity of the ice (the $A$ in Glen's flow law) to be consistent with a temperature of -18 C.
+
 # %%
 T = firedrake.Constant(255.15)
 A = icepack.rate_factor(T)
 
-u = u_initial.copy(deepcopy=True)
-h = h_initial.copy(deepcopy=True)
+# %% [markdown]
+# Next, we have to make a *function space* where the solution variables will live.
+# In the ice sheet demo, the function space was simple: it was a single space $Q$ for the ice thickness.
+# Here we're solving for both the velocity and thickness.
+# Our total function space is the product of the velocity and thickness spaces:
 
-fields = {"velocity": u, "thickness": h, "fluidity": A}
-inputs = {"velocity_in": u_initial, "inflow_ids": (1,)}
-F = momentum_balance.form(**fields, **inputs)
-bcs = momentum_balance.bcs(**fields, **inputs)
+# %%
+Z = V * Q
+
+# %% [markdown]
+# We make functions from this mixed space $Z$ exactly as we do for ordinary spaces.
+# We can then extract its components using the `.sub` method.
+# Here I'm assigning the initial values for the velocity and thickness that we came up with before into the corresponding components of the full state variable $z$.
+
+# %%
+z = firedrake.Function(Z)
+z.sub(0).assign(u_initial)
+z.sub(1).assign(h_initial)
+
+# %% [markdown]
+# Next, we need to prepare all of the arguments that we'll pass, along with the model, to set up a solver.
+# Here we store all the output variables in one dictionary called `fields` and all the inputs in another dictionary called `inputs`.
+# You can always visualize the model graph to check if you're not sure that you got every required input and output variable.
+# The solver will throw an error if you forgot one.
+#
+# An import part to remember here is that when we pull apart $z$ in order to make the `fields` dictionary, we need to use the Function `firedrake.split`.
+# This procedure splits up a function in a composite space like $Z$ into its constituent parts but what it gives you is a symbolic handle for each component that you can manipulate algebraically.
+# Those symbolic handles are going to get passed into the model we created above.
+
+# %%
+u, h = firedrake.split(z)
+fields = {"velocity": u, "thickness": h}
+inputs = {"fluidity": A, "velocity_in": u_initial, "inflow_ids": (1,)}
+
+# %% [markdown]
+# Now we'll set up the solver.
+# Here I've defined a dictionary of solver parameters to choose a good algorithm.
+# The `Solver` function takes in the model, a dictionary of state variables, a dictionary of inputs, and any extra parameters describing the solution algorithm.
 
 # %%
 params = {
-    "form_compiler_parameters": {"quadrature_degree": 8},
+    "problem_parameters": {"form_compiler_parameters": {"quadrature_degree": 8}},
     "solver_parameters": {
         "snes_type": "newtonls",
         "snes_linesearch_type": "nleqerr",
@@ -279,12 +315,25 @@ params = {
         "pc_factor_mat_solver_type": "mumps",
     },
 }
-firedrake.solve(F == 0, u, bcs=bcs, **params);
+solver = icepack.Solver(momentum_balance, fields, inputs, **params)
+
+# %% [markdown]
+# Finally we'll call the `.solve` method.
+# This procedure will update $z$ in place.
 
 # %%
+solver.solve();
+
+# %% [markdown]
+# Now we can see how different the computed starting velocity field is.
+# Here I'm accessing it with the `.sub` method again.
+
+# %%
+u_start = z.sub(0)
+
 fig, axes = icepack.plot.subplots()
 axes.set_title("Velocity")
-streamlines = firedrake.streamplot(u, seed=1729, resolution=2e3, axes=axes)
+streamlines = firedrake.streamplot(u_start, seed=1729, resolution=2e3, axes=axes)
 fig.colorbar(streamlines, orientation="horizontal");
 
 # %% [markdown]
@@ -295,34 +344,31 @@ fig.colorbar(streamlines, orientation="horizontal");
 model = momentum_balance + icepack.models.MassBalance()
 
 # %% [markdown]
-# Next we need to create a *mixed* function space containing both the velocity and the thickness.
+# The addition of the mass balance model means that we need to provide two additional inputs: the mass sources and sinks and the inflow thickness.
 
 # %%
-Z = V * Q
-z = firedrake.Function(Z)
-z.sub(0).assign(u)
-z.sub(1).assign(h);
+inputs |= {"sources": Constant(0.0), "thickness_in": h_initial}
+
+# %% [markdown]
+# The problem that we want to solve now is time-dependent.
+# In addition to the model, state variables, and inputs, we also have to supply the desired timestep and what timestepping scheme we will use.
+# Here I've chosen a timestep of 2 years and to use the backward Euler scheme.
+# We could also use higher-order timestepping schemes, but that will come later.
 
 # %%
-u, h = firedrake.split(z)
-fields = {"velocity": u, "thickness": h, "fluidity": A}
-inputs = {
-    "sources": Constant(0.0),
-    "thickness_in": h_initial,
-    "velocity_in": u_initial,
-    "inflow_ids": (1,),
-}
-F = model.form(**fields, **inputs)
-bcs = model.bcs(**fields, **inputs)
-
-# %%
-method = irksome.BackwardEuler()
 final_time = 400.0
 num_steps = 200
 timestep = final_time / num_steps
-t = Constant(0.0)
-dt = Constant(timestep)
-solver = irksome.TimeStepper(F, method, t, dt, z, bcs=bcs, **params)
+method = irksome.BackwardEuler()
+solver = icepack.Solver(
+    model, fields, inputs, timestep=timestep, method=method, **params
+)
+
+# %% [markdown]
+# Advancing the model forward is a simple Python loop.
+# For a time-dependent problem, we use the method `.advance` to step the system state forward by one timestep.
+# The `.advance` method modifies the solution variable `z` in place.
+# If we want to study the whole time series of values, we can make a copy of `z` and store it in a list for analysis later.
 
 # %%
 zs = [z.copy(deepcopy=True)]

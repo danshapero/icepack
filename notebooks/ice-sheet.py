@@ -297,8 +297,8 @@ fig.colorbar(colors);
 
 # %%
 T = Constant(254.15)
-fields = {"thickness": h, "bed": b, "sources": a, "fluidity": icepack.rate_factor(T)}
-F = model.form(**fields)
+fields = {"thickness": h}
+inputs = {"bed": b, "sources": a, "fluidity": icepack.rate_factor(T)}
 
 # %% [markdown]
 # **The cell below needs to get wrapped up nicely before we can release this.**
@@ -308,10 +308,12 @@ lower, upper = firedrake.Function(Q), firedrake.Function(Q)
 upper.assign(+np.inf)
 
 params = {
-    "stage_type": "value",
-    "basis_type": "Bernstein",
-    "bounds": ("stage", lower, upper),
-    "form_compiler_parameters": {"quadrature_degree": 6},
+    "problem_parameters": {
+        "stage_type": "value",
+        "basis_type": "Bernstein",
+        "bounds": ("stage", lower, upper),
+        "form_compiler_parameters": {"quadrature_degree": 6},
+    },
     "solver_parameters": {
         "snes_type": "vinewtonrsls",
         "snes_linesearch_type": "secant",
@@ -328,12 +330,13 @@ params = {
 
 # %%
 method = irksome.BackwardEuler()
-t = Constant(0.0)
 final_time = 50e3
 num_steps = 500
 timestep = final_time / num_steps
-dt = Constant(timestep)
-solver = irksome.TimeStepper(F, method, t, dt, h, **params)
+
+solver = icepack.Solver(
+    model, fields, inputs, timestep=timestep, method=method, **params
+)
 
 # %% [markdown]
 # Finally, the timestepping loop.
