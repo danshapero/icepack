@@ -44,7 +44,7 @@ def _extract_state(outputs):
             f"of a split `Function`!"
         )
 
-    return state, [components.index(field) for field in outputs.values()]
+    return state, sorted(components.index(field) for field in outputs.values())
 
 
 def _num_stage_copies(method, stage_type="deriv"):
@@ -59,11 +59,41 @@ def _num_stage_copies(method, stage_type="deriv"):
     )
 
 
-def _partial_solver_parameters(parameters, active, num_fields, num_copies=1):
+def _separate_options(parameters):
+    r"""Return the options for the nonlinear solver and the matrix, and those for
+    the linear solver, including defaults"""
+    parameters = flatten_parameters(parameters)
+    if "pc_type" in parameters:
+        defaults = {"ksp_type": "gmres"}
+    else:
+        defaults = firedrake.NonlinearVariationalSolver.DEFAULT_KSP_PARAMETERS
+    linear = {**defaults, **parameters}
+
+    nonlinear = {
+        key: linear.pop(key) for key in list(linear)
+        if key.startswith(("snes_", "mat_type", "pmat_type"))
+    }
+    return nonlinear, linear
+
+
+def _fieldsplit_parameters(splits, names):
+    r"""Return parameters for an additive fieldsplit, given the fields and the
+    options for each split and the names of all the function spaces"""
+    parameters = {"pc_type": "fieldsplit", "pc_fieldsplit_type": "additive"}
+    for index, (fields, options) in enumerate(splits):
+        # PETSc uses the name of the field, if it has one, for a split of only
+        # one field and numbers the rest
+        name = names[fields[0]] if len(fields) == 1 else None
+        parameters[f"pc_fieldsplit_{index}_fields"] = ",".join(map(str, fields))
+        parameters[f"fieldsplit_{name or index}"] = options
+    return parameters
+
+
+def _partial_solver_parameters(parameters, active, names):
     r"""Return solver parameters that work when solving for only the `active`
     fields of a mixed function"""
-    parameters = flatten_parameters(parameters)
-    if parameters.get("snes_type") == "vinewtonrsls":
+    nonlinear, linear = _separate_options(parameters)
+    if nonlinear.get("snes_type") == "vinewtonrsls":
         # PETSc segfaults if we use a fieldsplit when some of the nodes are at
         # their bounds. TODO: Try again when PETSc has a nonlinear fieldsplit.
         raise NotImplementedError(
@@ -71,34 +101,11 @@ def _partial_solver_parameters(parameters, active, num_fields, num_copies=1):
             "function! You have to solve for those fields on their own."
         )
 
-    if "pc_type" in parameters:
-        parameters.setdefault("ksp_type", "gmres")
-    else:
-        defaults = firedrake.NonlinearVariationalSolver.DEFAULT_KSP_PARAMETERS
-        parameters = {**defaults, **parameters}
-
-    # The nonlinear solver and the matrix are for the whole mixed problem, all
-    # the other options are for the linear solver
-    outer = {
-        key: value for key, value in parameters.items()
-        if key.startswith("snes_") or key in ("mat_type", "pmat_type")
-    }
-    inner = {key: value for key, value in parameters.items() if key not in outer}
-
-    def indices(fields):
-        copies = range(num_copies)
-        return ",".join(str(num_fields * k + i) for k in copies for i in fields)
-
-    frozen = [index for index in range(num_fields) if index not in active]
+    frozen = [index for index in range(len(names)) if index not in active]
+    do_nothing = {"ksp_type": "preonly", "pc_type": "none"}
+    splits = [(active, linear), (frozen, do_nothing)]
     return {
-        **outer,
-        "ksp_type": "preonly",
-        "pc_type": "fieldsplit",
-        "pc_fieldsplit_type": "additive",
-        "pc_fieldsplit_0_fields": indices(sorted(active)),
-        "pc_fieldsplit_1_fields": indices(frozen),
-        "fieldsplit_0": inner,
-        "fieldsplit_1": {"ksp_type": "preonly", "pc_type": "none"},
+        **nonlinear, "ksp_type": "preonly", **_fieldsplit_parameters(splits, names)
     }
 
 
@@ -129,7 +136,7 @@ def Solver(
     problem_parameters: dict | None = None,
     solver_parameters: dict | None = None,
     method=None,
-    time: float | firedrake.Constant | None = None,
+    time: firedrake.Constant | None = None,
 ):
     r"""Return a solver for the outputs of a model given all of its inputs
 
@@ -153,7 +160,7 @@ def Solver(
         with parts of that model.
     inputs : dict
         All the other variables, including IDs of boundary segments
-    timestep : firedrake.Constant
+    timestep : float or firedrake.Constant
         Required for a time-dependent model. This, `method`, and `time` are an
         error for a static model.
     problem_parameters : dict
@@ -178,8 +185,8 @@ def Solver(
     form = model.form(**fields)
     bcs = model.bcs(**fields)
     state, active = _extract_state({key: fields[key] for key in model.outputs})
-    num_fields = len(state.function_space())
-    is_partial = len(active) < num_fields
+    names = [V.name for V in state.function_space()]
+    is_partial = len(active) < len(names)
 
     problem_parameters = dict(problem_parameters or {})
     solver_parameters = dict(solver_parameters or {})
@@ -194,7 +201,7 @@ def Solver(
 
         if is_partial:
             solver_parameters = _partial_solver_parameters(
-                solver_parameters, active, num_fields
+                solver_parameters, active, names
             )
         problem = firedrake.NonlinearVariationalProblem(
             form, state, bcs=bcs, **problem_parameters
@@ -213,8 +220,9 @@ def Solver(
     if is_partial:
         stage_type = problem_parameters.get("stage_type", "deriv")
         num_copies = _num_stage_copies(method, stage_type)
+        active = [len(names) * k + i for k in range(num_copies) for i in active]
         solver_parameters = _partial_solver_parameters(
-            solver_parameters, active, num_fields, num_copies
+            solver_parameters, active, names * num_copies
         )
 
     stepper = irksome.TimeStepper(
