@@ -20,6 +20,7 @@ import icepack.meshing
 import icepack.datasets
 import icepack.models
 import icepack.solvers
+from icepack.solver import Solver
 import icepack.statistics
 
 __all__ = [
@@ -34,5 +35,6 @@ __all__ = [
     "datasets",
     "models",
     "solvers",
+    "Solver",
     "statistics",
 ]
