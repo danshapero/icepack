@@ -71,14 +71,17 @@ def linear_ice_shelf_test_case(variant, degree, nx, lx):
     δh = solution_parameters["thickness_change"]
     h_expr = h_0 - δh / lx * x
     h = firedrake.Function(Q).interpolate(h_expr)
-    fields = {"thickness": h}
+    fields = {"thickness": h, "velocity_in": u_in, "inflow": [1]}
+
+    @icepack.models.boundary_condition(output="velocity", boundary="inflow")
+    def velocity_bc(*, velocity_in):
+        return velocity_in
 
     if variant == "primal":
         u = firedrake.Function(V)
         u.interpolate(as_vector((u_initial_expr,)))
         fields.update({"velocity": u})
         z = u
-        spc = V
     elif variant == "dual":
         S = firedrake.TensorFunctionSpace(mesh, "DG", degree - 1, symmetry=True)
         Z = S * V
@@ -86,11 +89,10 @@ def linear_ice_shelf_test_case(variant, degree, nx, lx):
         z.sub(1).interpolate(as_vector((u_initial_expr,)))
         M, u = firedrake.split(z)
         fields.update({"velocity": u, "membrane_stress": M})
-        spc = Z.sub(1)
 
-    model = icepack.models.IceShelf(variant=variant)
+    model = icepack.models.IceShelf(variant=variant) + velocity_bc
     F = model.form(**fields, **constants)
-    bc = firedrake.DirichletBC(spc, Constant((u_in,)), [1])
+    bc = model.bcs(**fields, **constants)
     params = {"solver_parameters": {"snes_monitor": ":shallow-shelf-test.log"}}
     firedrake.solve(F == 0, z, bc, **params)
 
