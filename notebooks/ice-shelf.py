@@ -304,18 +304,11 @@ fields = dict(**outputs, **inputs)
 # Here I've defined a dictionary of solver parameters to choose a good algorithm.
 # The `Solver` function takes in the model, a dictionary of state variables, a dictionary of inputs, and any extra parameters describing the solution algorithm.
 #
-# **The quadrature degree setting and the solver parameters below need to get wrapped up nicely before we can release this.**
+# **The quadrature degree setting below need to get wrapped up nicely before we can release this.**
 
 # %%
-params = {
-    "problem_parameters": {"form_compiler_parameters": {"quadrature_degree": 8}},
-    "solver_parameters": {
-        "snes_type": "newtonls",
-        "snes_linesearch_type": "nleqerr",
-        "pc_type": "lu",
-        "pc_factor_mat_solver_type": "mumps",
-    },
-}
+pparams = {"form_compiler_parameters": {"quadrature_degree": 8}}
+params = {"problem_parameters": pparams}
 solver = icepack.Solver(momentum_balance, fields, **params)
 
 # %% [markdown]

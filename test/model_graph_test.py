@@ -1,5 +1,11 @@
 import pytest
-from icepack.models import Model, boundary_condition, equation, variational_form
+from icepack.models import (
+    LowerBound,
+    Model,
+    boundary_condition,
+    equation,
+    variational_form,
+)
 from icepack.models.model import ModelError
 
 
@@ -241,3 +247,21 @@ def test_bad_boundary_name():
             @boundary_condition(output="x", boundary=boundary)
             def f(*, y):
                 return y
+
+
+def test_bad_bounds():
+    # `u` is derived in the first model and an input in the second
+    for equations in ([velocity, surface], []):
+        with pytest.raises(ModelError, match="which no form solves for"):
+            Model([mass], equations, bounds=[LowerBound("u", 0.0)])
+
+    with pytest.raises(ModelError, match="must be unique"):
+        Model([mass], bounds=[LowerBound("h", 0.0), LowerBound("h", "b")])
+
+    # The bound depends on the thickness, in the second case through the surface
+    for value in ("h", "s"):
+        with pytest.raises(ModelError, match="which the model solves for"):
+            Model([mass], [velocity, surface], bounds=[LowerBound("h", value)])
+
+    with pytest.raises(TypeError, match="number or variable name"):
+        LowerBound("h", None)

@@ -223,10 +223,15 @@ axes.set_title("Initial Ice Thickness Contours \n overlain on Bed Surface");
 # The model that we want combines the shallow ice approximation, a simplification of the full momentum balance, with the mass balance equation.
 # Here we're specifying that we want the variant of the shallow ice approximation that solves only for the ice thickness.
 # There are other variants of the model which we'll explore in later demos.
+#
+# We're also using a form of the mass conservation equation which requires the thickness to be non-negative.
+# The ice can thin out to zero in parts of the domain but it would be unphysical for the thickness to go below zero.
+# This constraint has some consequences for what strategy the solver can use.
+# Icepack chooses a sensible default strategy and, if we did our job right, you won't have to worry about that unless you choose to.
 
 # %%
 shallow_ice = icepack.models.ShallowIce(variant="thickness")
-mass_balance = icepack.models.MassBalance()
+mass_balance = icepack.models.MassBalance(variant="nonnegative")
 
 # %% [markdown]
 # The full model is the sum of its parts.
@@ -300,29 +305,6 @@ A = icepack.rate_factor(T)
 fields = {"thickness": h, "bed": b, "sources": a, "fluidity": A}
 
 # %% [markdown]
-# **The cell below needs to get wrapped up nicely before we can release this.**
-
-# %%
-lower, upper = firedrake.Function(Q), firedrake.Function(Q)
-upper.assign(+np.inf)
-
-params = {
-    "problem_parameters": {
-        "stage_type": "value",
-        "basis_type": "Bernstein",
-        "bounds": ("stage", lower, upper),
-        "form_compiler_parameters": {"quadrature_degree": 6},
-    },
-    "solver_parameters": {
-        "snes_type": "vinewtonrsls",
-        "snes_linesearch_type": "secant",
-        "pc_type": "lu",
-        "pc_factor_mat_solver_type": "mumps",
-        "snes_monitor": ":sia-test.log",
-    },
-}
-
-# %% [markdown]
 # Next, we create a solver which will advance the thickness forward in time for us.
 # Here we use the software package Irksome, which builds implicit Runge-Kutta methods on top of Firedrake.
 # The function `Solver` wraps up the creation of an Irksome timestepper for us.
@@ -335,9 +317,7 @@ final_time = 50e3
 num_steps = 500
 timestep = final_time / num_steps
 
-solver = icepack.Solver(
-    model, fields, timestep=timestep, method=method, **params
-)
+solver = icepack.Solver(model, fields, timestep=timestep, method=method)
 
 # %% [markdown]
 # Finally, the timestepping loop.
@@ -364,7 +344,7 @@ fig, ax = plt.subplots()
 times = np.linspace(0, final_time, num_steps + 1)
 ax.set_xlabel("Time (years)")
 ax.set_ylabel("Ice volume (km³)")
-ax.plot(times, volumes / 1e9);
+ax.plot(times, volumes);
 
 # %% [markdown]
 # ### Visualization

@@ -10,11 +10,14 @@
 # The full text of the license can be found in the file LICENSE in the
 # icepack source directory or at <http://www.gnu.org/licenses/>.
 
+import functools
 import irksome
 from irksome.ufl.deriv import TimeDerivative
 from petsctools import flatten_parameters
 from ufl.algorithms.analysis import extract_coefficients, extract_type
 import firedrake
+from firedrake import NonlinearVariationalProblem, NonlinearVariationalSolver
+import numpy as np
 from icepack.models import Model
 from icepack.models.model import ModelError
 
@@ -94,8 +97,7 @@ def _partial_solver_parameters(parameters, active, names):
     fields of a mixed function"""
     nonlinear, linear = _separate_options(parameters)
     if nonlinear.get("snes_type") == "vinewtonrsls":
-        # PETSc segfaults if we use a fieldsplit when some of the nodes are at
-        # their bounds. TODO: Try again when PETSc has a nonlinear fieldsplit.
+        # TODO: PETSc crashes with fieldsplit + bounds, try again later
         raise NotImplementedError(
             "Can't use `vinewtonrsls` to solve for only some fields of a mixed "
             "function! You have to solve for those fields on their own."
@@ -107,6 +109,42 @@ def _partial_solver_parameters(parameters, active, names):
     return {
         **nonlinear, "ksp_type": "preonly", **_fieldsplit_parameters(splits, names)
     }
+
+
+def _make_bounds(bounds, fields, state):
+    r"""Return functions for the upper and lower bounds of the whole state;
+    the bounds are +/- infinity for every unbounded state variable"""
+    space = state.function_space()
+    components = firedrake.split(state) if len(space) > 1 else (state,)
+    functions = {
+        "lower": firedrake.Function(space).assign(-np.inf),
+        "upper": firedrake.Function(space).assign(+np.inf),
+    }
+    for name, sides in bounds.items():
+        index = components.index(fields[name])
+        for side, value in sides.items():
+            functions[side].subfunctions[index].interpolate(value)
+    return functions["lower"], functions["upper"]
+
+
+def _bounded_solver_parameters(parameters):
+    r"""Return solver parameters that work with bounds constraints"""
+    parameters = {"snes_type": "vinewtonrsls", **flatten_parameters(parameters)}
+    snes_type = parameters["snes_type"]
+    if snes_type not in ("vinewtonrsls", "vinewtonssls"):
+        raise ModelError(f"Can't use `{snes_type}` for a model that has bounds!")
+    if snes_type == "vinewtonssls":
+        raise ModelError(
+            "vinewtonssls always diverges so I'm going to save you some time "
+            "and throw an error right now"
+        )
+
+    if snes_type == "vinewtonrsls" and parameters.get("pc_type") == "fieldsplit":
+        raise NotImplementedError(
+            "Can't use a fieldsplit preconditioner for a model with bounds "
+            "constraints due to limitations in PETSc"
+        )
+    return parameters
 
 
 def _refresh_stages_on_advance(stepper):
@@ -150,6 +188,9 @@ def Solver(
     thickness components and the model is only the momentum balance, then the
     solver updates the velocity and leaves the thickness as it is.
 
+    If the model has bounds, this class will pick solver options that work with
+    them. The bounds are only evaluated once, when you create the solver.
+
     Parameters
     ----------
     model : Model
@@ -183,8 +224,18 @@ def Solver(
     names = [V.name for V in state.function_space()]
     is_partial = len(active) < len(names)
 
-    problem_parameters = dict(problem_parameters or {})
-    solver_parameters = dict(solver_parameters or {})
+    pparams = dict(problem_parameters or {})
+    # Firedrake takes full Newton steps by default, with no line search
+    sparams = {
+        "snes_linesearch_type": "secant",
+        **flatten_parameters(solver_parameters or {}),
+    }
+
+    bounds = None
+    if model.bounds:
+        values = model.evaluate_bounds(**fields)
+        bounds = _make_bounds(values, fields, state)
+        sparams = _bounded_solver_parameters(sparams)
 
     if not _has_time_derivative(form):
         time_args = {"timestep": timestep, "method": method, "time": time}
@@ -195,15 +246,13 @@ def Solver(
             )
 
         if is_partial:
-            solver_parameters = _partial_solver_parameters(
-                solver_parameters, active, names
-            )
-        problem = firedrake.NonlinearVariationalProblem(
-            form, state, bcs=bcs, **problem_parameters
-        )
-        return firedrake.NonlinearVariationalSolver(
-            problem, solver_parameters=solver_parameters
-        )
+            sparams = _partial_solver_parameters(sparams, active, names)
+
+        problem = NonlinearVariationalProblem(form, state, bcs=bcs, **pparams)
+        solver = NonlinearVariationalSolver(problem, solver_parameters=sparams)
+        if bounds:
+            solver.solve = functools.partial(solver.solve, bounds=bounds)
+        return solver
 
     if timestep is None:
         raise ModelError("Model has a time derivative, so it needs a `timestep`!")
@@ -212,24 +261,23 @@ def Solver(
     if time is None:
         time = firedrake.Constant(0.0)
 
+    if bounds:
+        if not isinstance(method, irksome.RadauIIA):
+            msg = f"Can only use Euler or Radau-IIA with bounds, not {method}"
+            raise ModelError(msg)
+
+        # We need the stage-value form of RK + Bernstein collocation
+        rk_params = {"stage_type": "value", "basis_type": "Bernstein"}
+        pparams = {**pparams, **rk_params, "bounds": ("stage", *bounds)}
+
     if is_partial:
-        stage_type = problem_parameters.get("stage_type", "deriv")
+        stage_type = pparams.get("stage_type", "deriv")
         num_copies = _num_stage_copies(method, stage_type)
         active = [len(names) * k + i for k in range(num_copies) for i in active]
-        solver_parameters = _partial_solver_parameters(
-            solver_parameters, active, names * num_copies
-        )
+        sparams = _partial_solver_parameters(sparams, active, names * num_copies)
 
-    stepper = irksome.TimeStepper(
-        form,
-        method,
-        time,
-        timestep,
-        state,
-        bcs=bcs,
-        solver_parameters=solver_parameters,
-        **problem_parameters,
-    )
+    kw = {"bcs": bcs, "solver_parameters": sparams, **pparams}
+    stepper = irksome.TimeStepper(form, method, time, timestep, state, **kw)
     if is_partial:
         _refresh_stages_on_advance(stepper)
     return stepper

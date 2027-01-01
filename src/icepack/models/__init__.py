@@ -19,7 +19,7 @@ from .shallow_ice import ShallowIce
 from .transport import MassBalance
 from .model import (
     get_test_function, equation, minimization_form, variational_form,
-    boundary_condition, rename, Model,
+    boundary_condition, LowerBound, UpperBound, rename, Model,
 )
 
 __all__ = [
@@ -33,6 +33,8 @@ __all__ = [
     "minimization_form",
     "variational_form",
     "boundary_condition",
+    "LowerBound",
+    "UpperBound",
     "equation",
     "rename",
     "Model",

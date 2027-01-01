@@ -14,7 +14,7 @@ import firedrake
 from firedrake import max_value, min_value, inner, grad, dx, ds, dS, jump
 import ufl
 from irksome import Dt
-from .model import variational_form, get_test_function, rename, Model
+from .model import variational_form, get_test_function, rename, LowerBound, Model
 
 
 _transport_description = r"""
@@ -62,9 +62,20 @@ def transport_form(*, field, velocity, sources, field_in=0, inflow_ids=()):
 
 
 def MassBalance(**kwargs):
+    r"""Return a model for the evolution of the ice thickness
+
+    The `variant` is either `unconstrained`, which is the default, or
+    `nonnegative`, which keeps the thickness from going below zero. You need the
+    latter if the ice can melt away completely, but it takes a more expensive
+    solver."""
+    variant = kwargs.get("variant", "unconstrained")
+    if variant not in ("unconstrained", "nonnegative"):
+        raise ValueError("`variant` must be either `unconstrained` or `nonnegative`!")
+
     # TODO: multiple variants for e.g. a CG or DG thickness, an H(div) or
     # a fully DG velocity, etc.
     # TODO: rename `sources`?
     names = {"field": "thickness", "field_in": "thickness_in"}
     mass_balance = rename(transport_form, "mass_balance", **names)
-    return Model([mass_balance])
+    bounds = [LowerBound("thickness", 0.0)] if variant == "nonnegative" else []
+    return Model([mass_balance], bounds=bounds)

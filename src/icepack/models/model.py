@@ -270,11 +270,57 @@ def boundary_condition(*, output, boundary, name="", description=""):
     return decorator
 
 
-Component = VariationalForm | Equation | BoundaryCondition
+@dataclass(frozen=True)
+class Bound:
+    r"""A constraint that a state variable stays within upper/lower bounds, for
+    example that ice thickness is always >= 0
+
+    Bounds constraints are limited to simple time-invariant constraints. For
+    example, we can say that the ice base $z_b$ is always greater than the bed
+    elevation $b$ if the bed elevation is an external input that does not vary
+    in time. If on the other hand $b$ is also a state variable, then we cannot
+    form an inequality constraint between two state variables. This limitation
+    might be lifted in future with support for mixed complementarity problems
+    in PETSc and Firedrake.
+    """
+    output: str
+    value: float | str
+
+    def __post_init__(self):
+        if not isinstance(self.value, (numbers.Real, str)):
+            msg = f"Expected a number or variable name, got {type(self.value)}"
+            raise TypeError(msg)
+
+    @property
+    def name(self) -> str:
+        # Variables can't have spaces in their names, so this never clashes
+        return f"{self.output} {self.side} bound"
+
+    @property
+    def inputs(self) -> tuple[str, ...]:
+        return (self.value,) if isinstance(self.value, str) else ()
+
+    def evaluate(self, **kwargs):
+        return kwargs[self.value] if isinstance(self.value, str) else self.value
+
+    def _repr_markdown_(self) -> str:
+        symbol = {"lower": "≥", "upper": "≤"}[self.side]
+        return f"**{type(self).__name__}** `{self.output}` {symbol} `{self.value}`"
+
+
+class LowerBound(Bound):
+    side = "lower"
+
+
+class UpperBound(Bound):
+    side = "upper"
+
+
+Component = VariationalForm | Equation | BoundaryCondition | Bound
 
 
 def _outputs(component: Component) -> tuple[str, ...]:
-    if isinstance(component, (Equation, BoundaryCondition)):
+    if isinstance(component, (Equation, BoundaryCondition, Bound)):
         return (component.output,)
     return component.outputs
 
@@ -284,6 +330,8 @@ def _kind(component: Component) -> str:
         return "equation"
     if isinstance(component, BoundaryCondition):
         return "boundary_condition"
+    if isinstance(component, Bound):
+        return "bound"
     if isinstance(component, VariationalForm):
         return "form"
     raise ModelError(f"Unknown kind for `{type(component)}`!")
@@ -327,20 +375,21 @@ def build_model_graph(
     forms: Iterable[VariationalForm],
     equations: Iterable[Equation],
     boundary_conditions: Iterable[BoundaryCondition] = (),
+    bounds: Iterable[Bound] = (),
 ) -> networkx.DiGraph:
     r"""Return a directed graph describing the relationships between variables,
-    forms, equations, and boundary conditions
+    forms, equations, boundary conditions, and bounds
 
     Every node has a `kind` attribute. The components are one of "form",
-    "equation", or "boundary_condition". The variables are "state" if a form
-    solves for them, "derived" if an equation computes them, or "input"
+    "equation", "boundary_condition", or "bound". The variables are "state" if
+    a form solves for them, "derived" if an equation computes them, or "input"
     otherwise. Edges go from each input variable to a component and from a
     component to its outputs."""
-    components = [*forms, *equations, *boundary_conditions]
+    components = [*forms, *equations, *boundary_conditions, *bounds]
 
     fn_names = collections.Counter(component.name for component in components)
     if duplicates := [name for name, count in fn_names.items() if count > 1]:
-        msg = f"Form / equation / BC names must be unique: {duplicates}"
+        msg = f"Form / equation / BC / bound names must be unique: {duplicates}"
         raise ModelError(msg)
 
     variables = list(dict.fromkeys(
@@ -349,7 +398,7 @@ def build_model_graph(
         for variable in (*component.inputs, *_outputs(component))
     ))
     if clashes := [name for name in variables if name in fn_names]:
-        msg = f"Names used for both a variable and a form/equation/BC: {clashes}"
+        msg = f"Names used for both a variable and a form/equation/BC/bound: {clashes}"
         raise ModelError(msg)
 
     graph = networkx.DiGraph()
@@ -394,14 +443,24 @@ def _validate(graph: networkx.DiGraph):
             )
             raise ModelError(msg)
 
-    # Boundary conditions only make sense for variables that we solve for
+    # Boundary conditions and bounds only make sense for variables that we solve for
     kinds = dict(graph.nodes(data="kind"))
     for node, component in graph.nodes(data="component"):
-        if kinds[node] == "boundary_condition" and kinds[component.output] != "state":
+        if kinds[node] not in ("boundary_condition", "bound"):
+            continue
+
+        label = kinds[node].replace("_", " ").capitalize()
+        if kinds[component.output] != "state":
             msg = (
-                f"Boundary condition `{node}` constrains `{component.output}`, "
-                f"which no form solves for!"
+                f"{label} `{node}` constrains `{component.output}`, which no form "
+                f"solves for!"
             )
+            raise ModelError(msg)
+
+        # We evaluate the bounds before solving for anything
+        states = [v for v in networkx.ancestors(graph, node) if kinds[v] == "state"]
+        if kinds[node] == "bound" and states:
+            msg = f"{label} `{node}` depends on {states}, which the model solves for!"
             raise ModelError(msg)
 
 
@@ -429,7 +488,7 @@ def _evaluation_schedule(graph: networkx.DiGraph) -> list[Equation]:
     inputs, the state variables, and the outputs of earlier equations"""
     eqn_graph = graph.subgraph(
         node for node, kind in graph.nodes(data="kind")
-        if kind not in ("form", "boundary_condition")
+        if kind not in ("form", "boundary_condition", "bound")
     )
     try:
         cycle = networkx.find_cycle(eqn_graph)
@@ -456,19 +515,23 @@ def _close_matches(expected, given):
 
 class Model:
     r"""Generic class describing arbitrary physics models; consists of a
-    collection of variational forms, equations for derived variables, and
-    boundary conditions"""
+    collection of variational forms, equations for derived variables, boundary
+    conditions, and bounds"""
     def __init__(
         self,
         forms: list[VariationalForm],
         equations: list[Equation] = (),
         boundary_conditions: list[BoundaryCondition] = (),
+        bounds: list[Bound] = (),
     ):
-        self.graph = build_model_graph(forms, equations, boundary_conditions)
+        self.graph = build_model_graph(
+            forms, equations, boundary_conditions, bounds
+        )
         _validate(self.graph)
         self.forms = list(forms)
         self.equations = _evaluation_schedule(self.graph)
         self.boundary_conditions = list(boundary_conditions)
+        self.bounds = list(bounds)
         self.defaults = _get_defaults(
             self.forms + self.equations + self.boundary_conditions
         )
@@ -536,23 +599,36 @@ class Model:
             if len(values[bc.boundary]) > 0
         ]
 
+    def evaluate_bounds(self, **kwargs) -> dict[str, dict[str, Any]]:
+        r"""Return the bounds on each variable that has any, for example
+        `{"thickness": {"lower": 0.0}}`"""
+        values = self._evaluate(kwargs)
+        bounds = collections.defaultdict(dict)
+        for bound in self.bounds:
+            bounds[bound.output][bound.side] = bound.evaluate(**values)
+        return dict(bounds)
+
     def __add__(self, arg: Component | Iterable[Component] | Self) -> Self:
-        r"""Return a new model with additional forms, equations, or boundary
-        conditions"""
+        r"""Return a new model with additional forms, equations, boundary
+        conditions, or bounds"""
         if isinstance(arg, Model):
             components = {
                 "form": arg.forms,
                 "equation": arg.equations,
                 "boundary_condition": arg.boundary_conditions,
+                "bound": arg.bounds,
             }
         elif isinstance(arg, Component):
             components = {_kind(arg): [arg]}
         else:
-            components = {"form": [], "equation": [], "boundary_condition": []}
+            components = collections.defaultdict(list)
             for c in arg:
                 components[_kind(c)].append(c)
 
         forms = self.forms + components.get("form", [])
         eqns = self.equations + components.get("equation", [])
         bcs = self.boundary_conditions + components.get("boundary_condition", [])
-        return Model(forms=forms, equations=eqns, boundary_conditions=bcs)
+        bounds = self.bounds + components.get("bound", [])
+        return Model(
+            forms=forms, equations=eqns, boundary_conditions=bcs, bounds=bounds
+        )

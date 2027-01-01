@@ -34,33 +34,14 @@ def test_dome_problem():
     T = Constant(268.15)
     A = icepack.rate_factor(T)
 
-    constants = {"fluidity": A}
-    inputs = {"bed": b, "sources": 0.0}
-    fields = {"thickness": h}
-    model = ShallowIce(variant="thickness") + MassBalance()
-    F = model.form(**fields, **inputs, **constants)
+    fields = {"thickness": h, "bed": b, "sources": 0.0, "fluidity": A}
+    model = ShallowIce(variant="thickness") + MassBalance(variant="nonnegative")
 
-    lower, upper = firedrake.Function(Q), firedrake.Function(Q)
-    upper.assign(np.inf)
-    params = {
-        "stage_type": "value",
-        "basis_type": "Bernstein",
-        "bounds": ("stage", lower, upper),
-        "form_compiler_parameters": {"quadrature_degree": 6},
-        "solver_parameters": {
-            "snes_type": "vinewtonrsls",
-            "pc_type": "lu",
-            "pc_factor_mat_solver_type": "mumps",
-            "snes_monitor": ":sia-test.log",
-        },
-    }
-    method = irksome.BackwardEuler()
-    t = Constant(0.0)
     final_time = 1000.0
     num_steps = 200
     timestep = final_time / num_steps
-    dt = Constant(timestep)
-    solver = irksome.TimeStepper(F, method, t, dt, h, **params)
+    method = irksome.BackwardEuler()
+    solver = icepack.Solver(model, fields, method=method, timestep=timestep)
 
     for step in tqdm.trange(num_steps):
         solver.advance()

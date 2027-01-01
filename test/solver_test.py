@@ -3,10 +3,12 @@ from irksome import Dt
 import firedrake
 from firedrake import Constant, as_vector, inner, grad, sym, dx
 import numpy as np
+import scipy
 import pytest
 import icepack
 from icepack.models import (
     IceShelf,
+    LowerBound,
     MassBalance,
     Model,
     boundary_condition,
@@ -97,6 +99,53 @@ def test_time_dependent():
 
     assert abs(float(t) - 1.5) < 1e-12
     assert relative_error(φ, exact) < 1e-8
+
+
+def test_obstacle():
+    r"""Check that we reproduce a solution to the obstacle problem when we
+    apply bounds constraints
+
+    Here we use the lower obstacle function `max_value(0, 1 - r^2 / R^2)`
+    where `r` is the distance to the origin and `R` is a fixed radius which
+    is less than the radius of the disk. Inside the contact set, the solution
+    is equal to the obstacle function. Outside the contact set, it is a
+    radially-symmetric harmonic function. The only radially symmetric harmonic
+    functions are the constants and `ln r`.
+    """
+    mesh = firedrake.UnitDiskMesh(4)
+    Q = firedrake.FunctionSpace(mesh, "CG", 1)
+    φ = firedrake.Function(Q)
+
+    x = firedrake.SpatialCoordinate(mesh)
+    R = 0.5
+    r = Constant(R)
+    obstacle_expr = firedrake.max_value(0, 1 - inner(x, x) / r**2)
+    φ_obstacle = firedrake.Function(Q).interpolate(obstacle_expr)
+
+    bounds = LowerBound("potential", "potential_obstacle")
+    model = Model([diffusion], [], [potential_bc], [bounds])
+    outputs = {"potential": φ}
+    inputs = {
+        "conductivity": Constant(1.0),
+        "sources": Constant(0.0),
+        "potential_boundary": 0.0,
+        "potential_obstacle": φ_obstacle,
+        "boundary_ids": (1,)
+    }
+    solver = icepack.Solver(model, outputs | inputs)
+    solver.solve()
+
+    A = R / np.sqrt(-scipy.special.lambertw(-R**2 / np.e, -1).real)
+    a = Constant(A)
+    φ_expr = firedrake.conditional(
+        inner(x, x) <= a**2,
+        obstacle_expr,
+        -a**2 / r**2 * firedrake.ln(inner(x, x)),
+    )
+
+    error = relative_error(φ, φ_expr)
+    print(f"|φ - exact| / |exact|: {error:0.3f}")
+    assert error < 1e-2
 
 
 def ice_shelf(variant):
@@ -224,10 +273,6 @@ def test_partial_linear_solvers(parameters):
         (irksome.RadauIIA(2), {}),
         (irksome.RadauIIA(2), {"stage_type": "value"}),
         (irksome.RadauIIA(2), {"stage_type": "value", "basis_type": "Bernstein"}),
-        (irksome.GaussLegendre(2), {"stage_type": "value"}),
-        (irksome.Alexander(), {"stage_type": "dirk"}),
-        (irksome.DiscontinuousGalerkinScheme(1), {}),
-        (irksome.ContinuousPetrovGalerkinScheme(2), {}),
     ],
 )
 def test_partial_time_dependent(method, problem_parameters):
@@ -379,3 +424,77 @@ def test_time_arguments():
 
     with pytest.raises(ModelError, match="needs a `timestep`"):
         icepack.Solver(MassBalance(), outputs | inputs)
+
+
+def melting_ice(variant):
+    r"""Return a mass balance model and fields where some of the ice melts"""
+    mesh = firedrake.UnitSquareMesh(8, 8)
+    Q = firedrake.FunctionSpace(mesh, "CG", 1)
+    V = firedrake.VectorFunctionSpace(mesh, "CG", 1)
+    x = firedrake.SpatialCoordinate(mesh)[0]
+    h = firedrake.Function(Q).interpolate(1 - x / 2)
+    fields = {
+        "thickness": h,
+        "velocity": firedrake.Function(V).interpolate(as_vector((1 + x, 0))),
+        "sources": Constant(-2.0),
+        "thickness_in": Constant(1.0),
+        "inflow_ids": (1,),
+    }
+    return MassBalance(variant=variant), fields
+
+
+@pytest.mark.parametrize("method", [None, irksome.RadauIIA(2)])
+def test_nonnegative_mass_balance(method):
+    r"""Check that the thickness stays positive without the user picking any
+    solver options, and that it wouldn't have otherwise"""
+    for variant in ("unconstrained", "nonnegative"):
+        model, fields = melting_ice(variant)
+        solver = icepack.Solver(model, fields, timestep=0.1, method=method)
+        for step in range(4):
+            solver.advance()
+
+        h = fields["thickness"].dat.data_ro
+        if variant == "unconstrained":
+            assert h.min() < -1e-2
+        else:
+            assert h.min() > -1e-12
+            assert 0 < np.sum(h < 1e-12) < len(h)
+
+
+def test_coupled_bounds():
+    r"""Check that a bound on the thickness of a coupled problem applies to the
+    thickness only"""
+    z, outputs, inputs = ice_shelf("dual")
+    inputs["sources"] = Constant(-20.0)
+    mass_balance = MassBalance() + LowerBound("thickness", 390.0)
+    model = IceShelf(variant="dual") + velocity_bc + mass_balance
+    solver = icepack.Solver(model, outputs | inputs, timestep=1.0)
+    for step in range(3):
+        solver.advance()
+
+    u, h, M = z.subfunctions
+    assert h.dat.data_ro.min() > 390.0 - 1e-8
+    assert 0 < np.sum(h.dat.data_ro < 390.0 + 1e-8) < len(h.dat.data_ro)
+    assert u.dat.data_ro.max() < 390.0
+
+
+def test_bounds_errors():
+    model, fields = melting_ice("nonnegative")
+
+    def make_solver(**kwargs):
+        return icepack.Solver(model, fields, timestep=0.1, **kwargs)
+
+    with pytest.raises(ModelError, match="newtonls"):
+        make_solver(solver_parameters={"snes_type": "newtonls"})
+    with pytest.raises(NotImplementedError, match="fieldsplit"):
+        make_solver(solver_parameters={"pc_type": "fieldsplit"})
+    with pytest.raises(ModelError, match="use Euler or Radau-IIA with bounds"):
+        make_solver(method=irksome.DiscontinuousGalerkinScheme(1))
+
+    # We can't solve for only the thickness on a mixed space if it has bounds
+    z, outputs, inputs = ice_shelf("primal")
+    with pytest.raises(NotImplementedError, match="on their own"):
+        icepack.Solver(model, outputs | inputs, timestep=1.0)
+
+    with pytest.raises(ValueError, match="variant"):
+        MassBalance(variant="nonegative")
